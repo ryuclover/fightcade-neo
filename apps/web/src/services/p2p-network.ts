@@ -763,6 +763,7 @@ export class P2PRoomSession {
   private pauseAction: MessageAction<{ paused: boolean; by: string }> | null = null;
   private resetAction: MessageAction<{ by: string }> | null = null;
   private syncStateAction: MessageAction<Blob> | null = null;
+  private screenSigAction: MessageAction<{ sig: number[]; ts: number }> | null = null;
   private rankedResultAction: MessageAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }> | null = null;
 
   public onStateChange?: (room: RoomState) => void;
@@ -786,6 +787,7 @@ export class P2PRoomSession {
   public onRemotePauseState?: (paused: boolean, byNickname: string) => void;
   public onRemoteRestartMatch?: (byNickname: string) => void;
   public onSyncStateReceived?: (stateBytes: Uint8Array, frame: number) => void;
+  public onRemoteScreenSig?: (sig: number[], ts: number) => void;
   public onRankedResult?: (payload: { winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }) => void;
 
   public open(opts: {
@@ -818,6 +820,7 @@ export class P2PRoomSession {
     const pauseAction = room.makeAction<{ paused: boolean; by: string }>('rpause');
     const resetAction = room.makeAction<{ by: string }>('rreset');
     const syncStateAction = room.makeAction<Blob>('rsync');
+    const screenSigAction = room.makeAction<{ sig: number[]; ts: number }>('rsig');
     const rankedResultAction = room.makeAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }>('rkres');
 
     this.stateAction = stateAction;
@@ -832,6 +835,7 @@ export class P2PRoomSession {
     this.pauseAction = pauseAction;
     this.resetAction = resetAction;
     this.syncStateAction = syncStateAction;
+    this.screenSigAction = screenSigAction;
     this.rankedResultAction = rankedResultAction;
 
     const peerIdToMemberId = new Map<string, string>();
@@ -965,6 +969,10 @@ export class P2PRoomSession {
       void blob.arrayBuffer().then((ab) => {
         this.onSyncStateReceived?.(new Uint8Array(ab), Number(meta.frame ?? 0));
       });
+    });
+
+    screenSigAction.onMessage(({ sig, ts }) => {
+      if (Array.isArray(sig)) this.onRemoteScreenSig?.(sig, ts);
     });
 
     rankedResultAction.onMessage((payload) => {
@@ -1606,6 +1614,10 @@ export class P2PRoomSession {
 
   public sendPauseState(paused: boolean, byNickname: string): void {
     void this.pauseAction?.send({ paused, by: byNickname }).catch(() => {});
+  }
+
+  public sendScreenSignature(sig: number[]): void {
+    void this.screenSigAction?.send({ sig, ts: Date.now() }).catch(() => {});
   }
 
   public sendRestartMatch(byNickname: string): void {

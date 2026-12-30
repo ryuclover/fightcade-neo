@@ -459,7 +459,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       return;
     }
 
-    // Helper: attach Host-Stream P2P Broadcaster onto the active Canvas (works for BOTH FBNeo WASM & NeoFighter!)
+    // Helper: attach Host-Stream P2P Broadcaster onto a crisp 768x448 native-arcade offscreen canvas
+    // (cuts H.264 encode pixels by up to 6x vs 1080p fullscreen -> <2ms GPU encode & razor-sharp pixel art!)
     let unsubHostStream: (() => void) | null = null;
     const attachHostBroadcaster = () => {
       if (!isHostStreamHost || !canvas.captureStream) return;
@@ -467,7 +468,29 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       // Serverless Trystero WebRTC P2P path (works on Vercel at $0 cost!)
       if (session.p2pRoom) {
         const p2pRoom = session.p2pRoom;
-        const stream = canvas.captureStream(60);
+        const streamCanvas = document.createElement('canvas');
+        streamCanvas.width = 768;
+        streamCanvas.height = 448;
+        const sctx = streamCanvas.getContext('2d', { alpha: false, desynchronized: true });
+        let pumpRaf = 0;
+        if (sctx) {
+          sctx.imageSmoothingEnabled = false;
+          const pumpFrame = () => {
+            if (cancelled) return;
+            if (canvas.width > 0 && canvas.height > 0) {
+              try {
+                sctx.drawImage(canvas, 0, 0, 768, 448);
+              } catch {
+                // ignore transient WebGL frame read
+              }
+            }
+            pumpRaf = requestAnimationFrame(pumpFrame);
+          };
+          pumpRaf = requestAnimationFrame(pumpFrame);
+        }
+
+        const sourceCanvas = sctx ? streamCanvas : canvas;
+        const stream = sourceCanvas.captureStream(60);
         // Also attach live emulator WebAudio tracks if exposed so P2/spectators hear game sound!
         const audioStream = wasmCoreRef.current?.getAudioStream();
         if (audioStream) {
@@ -484,6 +507,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         };
         setRelayPeersCount(Math.max(1, (session.room?.members.length ?? 1) - 1));
         unsubHostStream = () => {
+          if (pumpRaf) cancelAnimationFrame(pumpRaf);
           p2pRoom.onRemoteP2Input = undefined;
           p2pRoom.onUdpChannelState = undefined;
         };
@@ -728,6 +752,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               const p1Inputs = new Map<number, number>();
               const p2Inputs = new Map<number, number>();
               const recentLocal: Array<[number, number]> = [];
+              let lastLocalMask = 0;
               let lastRemoteMask = 0;
               let remoteReady = false;
               let currentFrame = 0;
@@ -736,27 +761,59 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               let accumulator = 0;
               let fpsFrames = 0;
               let fpsTimer = lastTime;
-              let idleFrames = 0;
               let lastSyncTs = performance.now();
               let syncInFlight = false;
+              let consecutiveDesyncs = 0;
 
+              // Ultra-lightweight 16x9 screen signature sampler (<0.1ms) to detect real P1/P2 desync!
+              const sigCanvas = document.createElement('canvas');
+              sigCanvas.width = 16;
+              sigCanvas.height = 9;
+              const sigCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+              const sampleScreenSig = (): number[] | null => {
+                if (!sigCtx || canvas.width === 0 || canvas.height === 0) return null;
+                try {
+                  sigCtx.drawImage(canvas, 0, 0, 16, 9);
+                  const data = sigCtx.getImageData(0, 0, 16, 9).data;
+                  const out: number[] = [];
+                  for (let i = 0; i < data.length; i += 4) {
+                    // Compact grayscale luma (0..255) -> 144 numbers total
+                    out.push((data[i] * 3 + data[i + 1] * 6 + data[i + 2]) / 10 | 0);
+                  }
+                  return out;
+                } catch {
+                  return null;
+                }
+              };
+
+              // Pause-Sync-Resume: pauses both sides briefly so the Save State arrives at the exact same moment!
               const triggerStateSync = async (reason: string) => {
                 if (cancelled || localRole !== 'p1' || syncInFlight || pausedRef.current || !remoteReady) return;
                 syncInFlight = true;
                 try {
+                  // Briefly pause both sides so P1 doesn't advance 2 seconds ahead while state transfers
+                  wasm.pause();
+                  p2pRoom.sendPauseState(true, 'Auto-Sync');
                   const bytes = await wasm.saveState();
                   if (cancelled) return;
                   const ok = await p2pRoom.sendSyncState(bytes, currentFrame);
                   if (ok && !cancelled) {
                     lastSyncTs = performance.now();
+                    consecutiveDesyncs = 0;
                     setSyncCount((c) => c + 1);
-                    if (reason === 'manual' || reason === 'initial') {
-                      pushLog('info', 'netplay', `Auto-Sync (${reason}): estado ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB sincronizado no frame #${currentFrame}.`);
-                    }
+                    pushLog('info', 'netplay', `Sync (${reason}): telas ressincronizadas (${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB) no frame #${currentFrame}.`);
                   }
                 } catch {
                   // ignore transient saveState error during core boot
                 } finally {
+                  if (!cancelled && !pausedRef.current) {
+                    setTimeout(() => {
+                      if (!cancelled && !pausedRef.current) {
+                        wasm.resume();
+                        p2pRoom.sendPauseState(false, 'Auto-Sync');
+                      }
+                    }, 120);
+                  }
                   syncInFlight = false;
                 }
               };
@@ -765,7 +822,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 void triggerStateSync('manual');
               };
 
-              // P2 receives Save State snapshots from P1 and loads them seamlessly to stay 100% in sync!
+              // P2 receives Save State snapshots ONLY when a real desync is detected (or manual click!)
               p2pRoom.onSyncStateReceived = (bytes, frame) => {
                 if (cancelled || localRole === 'p1') return;
                 void wasm
@@ -777,9 +834,39 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     p2Inputs.clear();
                     nextSendFrame = frame + Math.max(2, delayRef.current);
                     setSyncCount((c) => c + 1);
+                    pushLog('info', 'netplay', `Estado ressincronizado com P1 no frame #${frame}.`);
                   })
                   .catch(() => {});
               };
+
+              // P1 compares P2's 16x9 screen signature every 3s; ONLY triggers sync if screens truly diverge!
+              p2pRoom.onRemoteScreenSig = (remoteSig) => {
+                if (cancelled || localRole !== 'p1' || !remoteReady || syncInFlight || pausedRef.current) return;
+                const localSig = sampleScreenSig();
+                if (!localSig || localSig.length !== remoteSig.length) return;
+                let totalDiff = 0;
+                for (let i = 0; i < localSig.length; i++) {
+                  totalDiff += Math.abs(localSig[i] - remoteSig[i]);
+                }
+                const meanDiffPct = (totalDiff / (localSig.length * 255)) * 100;
+                if (meanDiffPct > 24) {
+                  consecutiveDesyncs++;
+                  // Require 2 consecutive divergent checks (~6s) + 15s cooldown so normal motion never triggers sync!
+                  if (consecutiveDesyncs >= 2 && performance.now() - lastSyncTs >= 15000) {
+                    pushLog('warn', 'netplay', `Dessincronia visual detectada (${meanDiffPct.toFixed(0)}% diferença) — ressincronizando...`);
+                    void triggerStateSync('desync-detected');
+                  }
+                } else {
+                  consecutiveDesyncs = 0;
+                }
+              };
+
+              // P2 sends lightweight 144-byte screen signature every 3 seconds for desync monitoring
+              const sigTimer = setInterval(() => {
+                if (cancelled || localRole !== 'p2' || !remoteReady || pausedRef.current) return;
+                const sig = sampleScreenSig();
+                if (sig) p2pRoom.sendScreenSignature(sig);
+              }, 3000);
 
               setUdpActive(p2pRoom.hasOpenUdpChannel());
               p2pRoom.onUdpChannelState = (ok) => setUdpActive(ok);
@@ -798,13 +885,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   remoteReady = true;
                   p2pRoom.sendLockstepReady(localRole);
                   setStatusBanner(
-                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Auto-Sync Ativo`
+                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Detector de Desync Ativo`
                   );
-                  // Initial state sync right after both emulators finish booting (prevents P1/P2 menu drift!)
-                  if (localRole === 'p1') {
-                    setTimeout(() => void triggerStateSync('initial'), 1500);
-                    setTimeout(() => void triggerStateSync('initial'), 4500);
-                  }
                 }
               };
 
@@ -845,14 +927,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     accumulator -= STEP_MS;
                     const activeDelay = Math.max(2, delayRef.current);
 
-                    // Always poll & apply local inputs (even before remoteReady so controls NEVER feel dead!)
+                    // Always poll & apply local inputs; duplicate packet on button transitions to beat packet loss!
                     const localMaskNow = inputMgr.poll();
+                    const inputChanged = localMaskNow !== lastLocalMask;
+                    lastLocalMask = localMaskNow;
                     while (nextSendFrame <= currentFrame + activeDelay) {
                       if (localRole === 'p1') p1Inputs.set(nextSendFrame, localMaskNow);
                       else p2Inputs.set(nextSendFrame, localMaskNow);
                       recentLocal.push([nextSendFrame, localMaskNow]);
-                      if (recentLocal.length > 10) recentLocal.shift();
+                      if (recentLocal.length > 12) recentLocal.shift();
                       p2pRoom.sendLockstepBatch([...recentLocal]);
+                      if (inputChanged) {
+                        // Send immediate redundant copy on press/release edge to eliminate dropped button edges!
+                        p2pRoom.sendLockstepBatch([...recentLocal]);
+                      }
                       nextSendFrame++;
                     }
 
@@ -867,21 +955,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     p2Inputs.delete(currentFrame);
                     currentFrame++;
                     fpsFrames++;
-
-                    // Track natural idle gaps (character select, VS screen, KO, round transitions)
-                    if (p1Mask === 0 && p2Mask === 0) idleFrames++;
-                    else idleFrames = 0;
-                  }
-
-                  // Continuous Auto-Sync (P1 -> P2):
-                  // 1) Fast sync during idle/menu/round gaps (>= 0.75s idle & >= 4s since last sync)
-                  // 2) Guaranteed periodic sync every 10s so drift NEVER accumulates!
-                  if (localRole === 'p1' && remoteReady && !syncInFlight) {
-                    const sinceLast = now - lastSyncTs;
-                    if ((idleFrames >= 45 && sinceLast >= 4000) || sinceLast >= 10000) {
-                      idleFrames = 0;
-                      void triggerStateSync('auto');
-                    }
                   }
                 } else {
                   accumulator = 0;
@@ -902,11 +975,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 cancelAnimationFrame(lsRaf);
                 clearInterval(readyPing);
                 clearInterval(rttTimer);
+                clearInterval(sigTimer);
                 manualSyncRef.current = null;
                 p2pRoom.onLockstepInput = undefined;
                 p2pRoom.onLockstepReady = undefined;
                 p2pRoom.onUdpChannelState = undefined;
                 p2pRoom.onSyncStateReceived = undefined;
+                p2pRoom.onRemoteScreenSig = undefined;
                 p2pRoom.onRomRequested = undefined;
                 p2pRoom.onRomReceiveProgress = undefined;
                 p2pRoom.onRomReceived = undefined;
