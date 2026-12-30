@@ -35,12 +35,13 @@ jobs:
           emmake make platform=emscripten -j$(nproc)
           ls -lh fbneo_libretro_emscripten.bc
 
-      - name: Link custom GGPO Rollback WASM core (bridge.cpp + fbneo_libretro_emscripten.bc)
+      - name: Link custom GGPO Rollback WASM core (bridge.cpp + libfbneo.a)
         run: |
           mkdir -p dist-core
+          cp /tmp/FBNeo/src/burner/libretro/fbneo_libretro_emscripten.bc /tmp/libfbneo.a
           em++ -O3 \
             cores/fbneo-wasm/bridge.cpp \
-            /tmp/FBNeo/src/burner/libretro/fbneo_libretro_emscripten.bc \
+            /tmp/libfbneo.a \
             -o dist-core/fbneo_ggpo.js \
             -s MODULARIZE=1 \
             -s EXPORT_ES6=1 \
