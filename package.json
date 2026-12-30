@@ -1,0 +1,26 @@
+{
+  "name": "fightcade-neo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n web,sig -c cyan,magenta \"npm run dev -w @fightcade-neo/web\" \"npm run dev -w @fightcade-neo/signaling\"",
+    "dev:web": "npm run dev -w @fightcade-neo/web",
+    "dev:signaling": "npm run dev -w @fightcade-neo/signaling",
+    "build": "npm run build -w @fightcade-neo/shared && npm run build -w @fightcade-neo/netcode && npm run build -w @fightcade-neo/engine && npm run build -w @fightcade-neo/signaling && npm run build -w @fightcade-neo/web",
+    "typecheck": "npm run typecheck -w @fightcade-neo/shared && npm run typecheck -w @fightcade-neo/netcode && npm run typecheck -w @fightcade-neo/engine && npm run typecheck -w @fightcade-neo/signaling && npm run typecheck -w @fightcade-neo/web",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.8"
+  },
+  "dependencies": {
+    "linkedom": "^0.18.15"
+  }
+}

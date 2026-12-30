@@ -1,0 +1,1483 @@
+import { joinRoom, type MessageAction, type Room } from 'trystero';
+import type {
+  ActiveMatchInfo,
+  ChallengeOffer,
+  ChatMessage,
+  LobbyPlayer,
+  MatchFormat,
+  PlayerStatus,
+  RankTier,
+  RoomMember,
+  RoomState,
+} from '@fightcade-neo/shared';
+
+const APP_ID = 'fightcade-neo-p2p-v1';
+
+/**
+ * Low-latency WebRTC ICE config: Cloudflare + Google STUN servers + optional Cloudflare Calls TURN
+ * (1 TB/month free with São Paulo / Rio / Fortaleza edge relays via VITE_TURN_URL / USER / CREDENTIAL).
+ */
+function buildRtcConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+  ];
+  const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env ?? {};
+  if (env.VITE_TURN_URL && env.VITE_TURN_USER && env.VITE_TURN_CREDENTIAL) {
+    iceServers.push({
+      urls: env.VITE_TURN_URL.split(',').map((s) => s.trim()).filter(Boolean),
+      username: env.VITE_TURN_USER,
+      credential: env.VITE_TURN_CREDENTIAL,
+    });
+  }
+  return { iceServers, iceCandidatePoolSize: 4 };
+}
+
+const RTC_CONFIG = buildRtcConfig();
+
+export interface SelfPresencePayload {
+  id: string;
+  nickname: string;
+  country: string;
+  avatarSrc: string;
+  rating: number;
+  rankTier: RankTier;
+  status: PlayerStatus;
+  romReady: boolean;
+  searchingQuickMatch: boolean;
+  searchingRanked?: boolean;
+  currentRoomCode?: string;
+  activeMatch?: ActiveMatchInfo;
+}
+
+export interface ExtendedLobbyPlayer extends LobbyPlayer {
+  peerId: string;
+  avatarSrc: string;
+  romReady: boolean;
+  searchingQuickMatch: boolean;
+  searchingRanked: boolean;
+}
+
+export interface GlobalOnlinePlayer {
+  id: string;
+  peerId: string;
+  username: string;
+  nickname: string;
+  country: string;
+  avatarSrc: string;
+  bio: string;
+  favoriteChar: string;
+  wins: number;
+  losses: number;
+  rating: number;
+  rankTier: RankTier;
+  status: PlayerStatus;
+  currentGameId: string;
+  currentRoomCode?: string;
+  readyGameIds: string[];
+  pingMs: number;
+}
+
+export interface PublicRoomListing {
+  code: string;
+  gameId: string;
+  gameTitle: string;
+  hostName: string;
+  p1Name: string;
+  p1AvatarSrc?: string;
+  p2Name: string | null;
+  p2AvatarSrc?: string | null;
+  format: MatchFormat;
+  mode: 'versus' | 'koth' | 'tournament';
+  status: 'waiting' | 'in-match';
+  playerCount: number;
+  spectatorCount: number;
+  /** Live 16:9 JPEG gameplay screenshot captured periodically by the Host */
+  thumbnailDataUrl?: string;
+  /** Rolling highlight frames of real gameplay moments used as an animated GIF preview when waiting */
+  highlightFrames?: string[];
+  updatedAt: number;
+}
+
+/**
+ * Zero-cost serverless global directory of open rooms, online players, and cross-lobby direct challenges.
+ */
+export class P2PGlobalRoomsClient {
+  private room: Room | null = null;
+  private localPeerId = `g_${Math.random().toString(36).slice(2, 10)}`;
+  private pubAction: MessageAction<PublicRoomListing | null> | null = null;
+  private presAction: MessageAction<Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'>> | null = null;
+  private chalAction: MessageAction<{
+    kind: 'offer' | 'accept' | 'decline';
+    challenge: ChallengeOffer;
+    roomCode?: string;
+    fromHasRom?: boolean;
+    challengerIsHost?: boolean;
+  }> | null = null;
+  private socialAction: MessageAction<{
+    kind: 'friend_req' | 'friend_acc' | 'dm';
+    id: string;
+    fromId: string;
+    fromUsername: string;
+    fromNickname: string;
+    fromCountry: string;
+    fromAvatarSrc: string;
+    toId?: string;
+    text?: string;
+    timestamp: number;
+  }> | null = null;
+
+  private selfListing: PublicRoomListing | null = null;
+  private selfPresence: Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'> | null = null;
+  private readonly remoteListings = new Map<string, PublicRoomListing>();
+  private readonly remotePlayers = new Map<string, GlobalOnlinePlayer>();
+  private readonly peerRtt = new Map<string, number>();
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pingsPaused = false;
+
+  public onRoomsChange?: (rooms: PublicRoomListing[]) => void;
+  public onPlayersChange?: (players: GlobalOnlinePlayer[]) => void;
+  public onChallengeOffer?: (offer: ChallengeOffer, fromPeerId: string, fromHasRom: boolean) => void;
+  public onChallengeAccepted?: (roomCode: string, gameId: string, format: MatchFormat, isHost: boolean) => void;
+  public onChallengeDeclined?: (byNickname: string) => void;
+  public onFriendRequest?: (req: { id: string; fromId: string; fromPeerId: string; fromUsername: string; fromNickname: string; fromCountry: string; fromAvatarSrc: string; createdAt: number }) => void;
+  public onFriendAccepted?: (friend: { id: string; username: string; nickname: string; country: string; avatarSrc: string }) => void;
+  public onDirectMessage?: (dm: { id: string; fromId: string; toId: string; senderName: string; text: string; timestamp: number }) => void;
+
+  public connect(initialPresence?: Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'>): void {
+    if (initialPresence) this.selfPresence = initialPresence;
+    if (this.room) {
+      if (this.selfPresence) void this.presAction?.send(this.selfPresence).catch(() => {});
+      return;
+    }
+    const room = joinRoom({ appId: APP_ID, rtcConfig: RTC_CONFIG }, 'global:open-rooms');
+    this.room = room;
+
+    void room.getSelf().then((info) => {
+      this.localPeerId = info.peerId;
+      emitPlayers();
+    }).catch(() => {});
+
+    const pubAction = room.makeAction<PublicRoomListing | null>('grooms');
+    const presAction = room.makeAction<Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'>>('gpres');
+    const chalAction = room.makeAction<{
+      kind: 'offer' | 'accept' | 'decline';
+      challenge: ChallengeOffer;
+      roomCode?: string;
+      fromHasRom?: boolean;
+      challengerIsHost?: boolean;
+    }>('gchal');
+    const socialAction = room.makeAction<{
+      kind: 'friend_req' | 'friend_acc' | 'dm';
+      id: string;
+      fromId: string;
+      fromUsername: string;
+      fromNickname: string;
+      fromCountry: string;
+      fromAvatarSrc: string;
+      toId?: string;
+      text?: string;
+      timestamp: number;
+    }>('gsoc');
+    this.pubAction = pubAction;
+    this.presAction = presAction;
+    this.chalAction = chalAction;
+    this.socialAction = socialAction;
+
+    const emitRooms = () => {
+      const map = new Map<string, PublicRoomListing>();
+      if (this.selfListing) map.set(this.selfListing.code, this.selfListing);
+      for (const listing of this.remoteListings.values()) {
+        map.set(listing.code, listing);
+      }
+      const list = Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+      this.onRoomsChange?.(list);
+    };
+
+    const emitPlayers = () => {
+      const list: GlobalOnlinePlayer[] = [];
+      if (this.selfPresence) {
+        list.push({ ...this.selfPresence, peerId: this.localPeerId, pingMs: 0 });
+      }
+      for (const p of this.remotePlayers.values()) {
+        list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+      }
+      this.onPlayersChange?.(list);
+    };
+
+    pubAction.onMessage((listing, { peerId }) => {
+      if (listing) this.remoteListings.set(peerId, listing);
+      else this.remoteListings.delete(peerId);
+      emitRooms();
+    });
+
+    presAction.onMessage((data, { peerId }) => {
+      this.remotePlayers.set(peerId, {
+        ...data,
+        peerId,
+        pingMs: this.peerRtt.get(peerId) ?? 20,
+      });
+      emitPlayers();
+    });
+
+    chalAction.onMessage((payload, { peerId }) => {
+      if (payload.kind === 'offer') {
+        this.onChallengeOffer?.(payload.challenge, peerId, Boolean(payload.fromHasRom));
+      } else if (payload.kind === 'accept' && payload.roomCode) {
+        this.onChallengeAccepted?.(
+          payload.roomCode,
+          payload.challenge.gameId,
+          payload.challenge.format,
+          payload.challengerIsHost !== false
+        );
+      } else if (payload.kind === 'decline') {
+        this.onChallengeDeclined?.(payload.challenge.toNickname);
+      }
+    });
+
+    socialAction.onMessage((payload, { peerId }) => {
+      if (payload.kind === 'friend_req') {
+        this.onFriendRequest?.({
+          id: payload.id,
+          fromId: payload.fromId,
+          fromPeerId: peerId,
+          fromUsername: payload.fromUsername,
+          fromNickname: payload.fromNickname,
+          fromCountry: payload.fromCountry,
+          fromAvatarSrc: payload.fromAvatarSrc,
+          createdAt: payload.timestamp,
+        });
+      } else if (payload.kind === 'friend_acc') {
+        this.onFriendAccepted?.({
+          id: payload.fromId,
+          username: payload.fromUsername,
+          nickname: payload.fromNickname,
+          country: payload.fromCountry,
+          avatarSrc: payload.fromAvatarSrc,
+        });
+      } else if (payload.kind === 'dm' && payload.text) {
+        this.onDirectMessage?.({
+          id: payload.id,
+          fromId: payload.fromId,
+          toId: payload.toId ?? '',
+          senderName: payload.fromNickname,
+          text: payload.text,
+          timestamp: payload.timestamp,
+        });
+      }
+    });
+
+    const measurePeer = (peerId: string) => {
+      void room.ping(peerId).then((ms) => {
+        this.peerRtt.set(peerId, Math.max(1, Math.round(ms)));
+        emitPlayers();
+      }).catch(() => {});
+    };
+
+    room.onPeerJoin(({ peerId }) => {
+      if (this.selfListing) {
+        void pubAction.send(this.selfListing, { target: peerId }).catch(() => {});
+      }
+      if (this.selfPresence) {
+        void presAction.send(this.selfPresence, { target: peerId }).catch(() => {});
+      }
+      measurePeer(peerId);
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      const removedRoom = this.remoteListings.delete(peerId);
+      const removedPlayer = this.remotePlayers.delete(peerId);
+      this.peerRtt.delete(peerId);
+      if (removedRoom) emitRooms();
+      if (removedPlayer) emitPlayers();
+    });
+
+    emitRooms();
+    emitPlayers();
+
+    this.pingTimer = setInterval(() => {
+      if (this.pingsPaused) return;
+      for (const peerId of this.remotePlayers.keys()) {
+        measurePeer(peerId);
+      }
+    }, 6000);
+  }
+
+  public setPingsPaused(paused: boolean): void {
+    this.pingsPaused = paused;
+  }
+
+  public updatePresence(presence: Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'>): void {
+    this.selfPresence = presence;
+    void this.presAction?.send(presence).catch(() => {});
+    const list: GlobalOnlinePlayer[] = [{ ...presence, peerId: this.localPeerId, pingMs: 0 }];
+    for (const p of this.remotePlayers.values()) {
+      list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+    }
+    this.onPlayersChange?.(list);
+  }
+
+  public publishRoom(listing: PublicRoomListing | null): void {
+    this.selfListing = listing;
+    void this.pubAction?.send(listing).catch(() => {});
+    const map = new Map<string, PublicRoomListing>();
+    if (this.selfListing) map.set(this.selfListing.code, this.selfListing);
+    for (const r of this.remoteListings.values()) map.set(r.code, r);
+    this.onRoomsChange?.(Array.from(map.values()).sort((a, b) => b.updatedAt - a.updatedAt));
+  }
+
+  public sendChallenge(targetPeerId: string, offer: ChallengeOffer, fromHasRom = true): void {
+    void this.chalAction?.send({ kind: 'offer', challenge: offer, fromHasRom }, { target: targetPeerId }).catch(() => {});
+  }
+
+  public respondChallenge(
+    targetPeerId: string,
+    offer: ChallengeOffer,
+    accept: boolean,
+    roomCode?: string,
+    challengerIsHost = true
+  ): void {
+    void this.chalAction?.send(
+      { kind: accept ? 'accept' : 'decline', challenge: offer, roomCode, challengerIsHost },
+      { target: targetPeerId }
+    ).catch(() => {});
+  }
+
+  public sendFriendRequest(targetPeerId: string): void {
+    if (!this.selfPresence) return;
+    void this.socialAction?.send(
+      {
+        kind: 'friend_req',
+        id: `fr_${Date.now().toString(36)}`,
+        fromId: this.selfPresence.id,
+        fromUsername: this.selfPresence.username,
+        fromNickname: this.selfPresence.nickname,
+        fromCountry: this.selfPresence.country,
+        fromAvatarSrc: this.selfPresence.avatarSrc,
+        timestamp: Date.now(),
+      },
+      { target: targetPeerId }
+    ).catch(() => {});
+  }
+
+  public acceptFriendRequest(targetPeerId: string): void {
+    if (!this.selfPresence) return;
+    void this.socialAction?.send(
+      {
+        kind: 'friend_acc',
+        id: `fa_${Date.now().toString(36)}`,
+        fromId: this.selfPresence.id,
+        fromUsername: this.selfPresence.username,
+        fromNickname: this.selfPresence.nickname,
+        fromCountry: this.selfPresence.country,
+        fromAvatarSrc: this.selfPresence.avatarSrc,
+        timestamp: Date.now(),
+      },
+      { target: targetPeerId }
+    ).catch(() => {});
+  }
+
+  public sendDirectMessage(targetPeerId: string, toId: string, text: string): { id: string; fromId: string; toId: string; senderName: string; text: string; timestamp: number } | null {
+    if (!this.selfPresence || !text.trim()) return null;
+    const dm = {
+      id: `dm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      fromId: this.selfPresence.id,
+      toId,
+      senderName: this.selfPresence.nickname,
+      text: text.trim().slice(0, 400),
+      timestamp: Date.now(),
+    };
+    void this.socialAction?.send(
+      {
+        kind: 'dm',
+        id: dm.id,
+        fromId: this.selfPresence.id,
+        fromUsername: this.selfPresence.username,
+        fromNickname: this.selfPresence.nickname,
+        fromCountry: this.selfPresence.country,
+        fromAvatarSrc: this.selfPresence.avatarSrc,
+        toId,
+        text: dm.text,
+        timestamp: dm.timestamp,
+      },
+      { target: targetPeerId }
+    ).catch(() => {});
+    return dm;
+  }
+
+  public disconnect(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    void this.room?.leave().catch(() => {});
+    this.room = null;
+    this.pubAction = null;
+    this.presAction = null;
+    this.chalAction = null;
+    this.remoteListings.clear();
+    this.remotePlayers.clear();
+    this.peerRtt.clear();
+  }
+}
+
+export function generateRoomCode(prefix = ''): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let out = prefix;
+  while (out.length < 6) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+/**
+ * Zero-cost serverless P2P Lobby manager (Trystero v0.27 over public Nostr relays + direct WebRTC).
+ * Handles real presence, live RTT ping, real chat, direct challenges, active matches, and Quick Match pairing.
+ */
+export class P2PLobbyClient {
+  private room: Room | null = null;
+  private gameId = '';
+  private localPeerId = `local_${Math.random().toString(36).slice(2, 10)}`;
+  private selfPresence: SelfPresencePayload | null = null;
+  private readonly peers = new Map<string, ExtendedLobbyPlayer>();
+  private readonly peerRtt = new Map<string, number>();
+
+  private presAction: MessageAction<SelfPresencePayload> | null = null;
+  private chatAction: MessageAction<ChatMessage> | null = null;
+  private chalAction: MessageAction<{
+    kind: 'offer' | 'accept' | 'decline';
+    challenge: ChallengeOffer;
+    roomCode?: string;
+    fromHasRom?: boolean;
+    challengerIsHost?: boolean;
+  }> | null = null;
+  private qmAction: MessageAction<{ roomCode: string; gameId: string; hostPeerId: string; guestPeerId: string; ranked?: boolean }> | null = null;
+
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private pingsPaused = false;
+  private qmLock = false;
+
+  public onPeersChange?: (players: ExtendedLobbyPlayer[], activeMatches: ActiveMatchInfo[]) => void;
+  public onChatMessage?: (msg: ChatMessage) => void;
+  public onChallengeOffer?: (offer: ChallengeOffer, fromPeerId: string, fromHasRom: boolean) => void;
+  public onChallengeAccepted?: (roomCode: string, gameId: string, format: MatchFormat, isHost: boolean) => void;
+  public onChallengeDeclined?: (byNickname: string) => void;
+  public onQuickMatchFound?: (roomCode: string, gameId: string, isHost: boolean, ranked: boolean) => void;
+
+  public getPeerId(): string {
+    return this.localPeerId;
+  }
+
+  public join(gameId: string, self: SelfPresencePayload): void {
+    this.leave();
+    this.gameId = gameId;
+    this.selfPresence = self;
+    this.qmLock = false;
+
+    const room = joinRoom({ appId: APP_ID, rtcConfig: RTC_CONFIG }, `lobby:${gameId}`);
+    this.room = room;
+
+    void room.getSelf().then((info) => {
+      this.localPeerId = info.peerId;
+      emitState();
+    }).catch(() => {});
+
+    const presAction = room.makeAction<SelfPresencePayload>('pres');
+    const chatAction = room.makeAction<ChatMessage>('chat');
+    const chalAction = room.makeAction<{
+      kind: 'offer' | 'accept' | 'decline';
+      challenge: ChallengeOffer;
+      roomCode?: string;
+      fromHasRom?: boolean;
+      challengerIsHost?: boolean;
+    }>('chal');
+    const qmAction = room.makeAction<{ roomCode: string; gameId: string; hostPeerId: string; guestPeerId: string; ranked?: boolean }>('qm');
+
+    this.presAction = presAction;
+    this.chatAction = chatAction;
+    this.chalAction = chalAction;
+    this.qmAction = qmAction;
+
+    const activeMatchesByPeer = new Map<string, ActiveMatchInfo>();
+
+    const emitState = () => {
+      const list: ExtendedLobbyPlayer[] = [];
+      if (this.selfPresence) {
+        list.push({
+          id: this.selfPresence.id,
+          peerId: this.localPeerId,
+          nickname: this.selfPresence.nickname,
+          country: this.selfPresence.country,
+          avatarColor: '#e11d48',
+          avatarSrc: this.selfPresence.avatarSrc,
+          status: this.selfPresence.status,
+          pingMs: 0,
+          rankTier: this.selfPresence.rankTier,
+          rating: this.selfPresence.rating,
+          currentGameId: this.gameId,
+          currentRoomCode: this.selfPresence.currentRoomCode,
+          romReady: this.selfPresence.romReady,
+          searchingQuickMatch: this.selfPresence.searchingQuickMatch,
+          searchingRanked: Boolean(this.selfPresence.searchingRanked),
+        });
+      }
+      for (const p of this.peers.values()) {
+        list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+      }
+      const matches = Array.from(activeMatchesByPeer.values());
+      if (this.selfPresence?.activeMatch) {
+        matches.unshift(this.selfPresence.activeMatch);
+      }
+      this.onPeersChange?.(list, matches);
+    };
+
+    const tryPairQuickMatch = () => {
+      if (this.qmLock || !this.selfPresence) return;
+      const wantRanked = Boolean(this.selfPresence.searchingRanked);
+      const wantQuick = Boolean(this.selfPresence.searchingQuickMatch);
+      if (!wantRanked && !wantQuick) return;
+
+      // Sort candidates by closest ELO rating when searching Ranked!
+      const candidates = Array.from(this.peers.values())
+        .filter((remote) => (wantRanked ? remote.searchingRanked : remote.searchingQuickMatch))
+        .sort(
+          (a, b) =>
+            Math.abs(a.rating - this.selfPresence!.rating) -
+            Math.abs(b.rating - this.selfPresence!.rating)
+        );
+
+      for (const remote of candidates) {
+        const iCanHost = this.selfPresence.romReady;
+        const theyCanHost = remote.romReady;
+        if (!iCanHost && !theyCanHost) continue;
+
+        const iAmLeader =
+          (iCanHost && !theyCanHost) ||
+          (iCanHost && theyCanHost && this.localPeerId < remote.peerId);
+
+        if (iAmLeader) {
+          this.qmLock = true;
+          const code = generateRoomCode(wantRanked ? 'RK' : 'QM');
+          void qmAction.send(
+            {
+              roomCode: code,
+              gameId: this.gameId,
+              hostPeerId: this.localPeerId,
+              guestPeerId: remote.peerId,
+              ranked: wantRanked,
+            },
+            { target: remote.peerId }
+          ).catch(() => {});
+          this.onQuickMatchFound?.(code, this.gameId, true, wantRanked);
+        }
+        break;
+      }
+    };
+
+    presAction.onMessage((data, { peerId }) => {
+      this.peers.set(peerId, {
+        id: data.id,
+        peerId,
+        nickname: data.nickname,
+        country: data.country,
+        avatarColor: '#e11d48',
+        avatarSrc: data.avatarSrc,
+        status: data.status,
+        pingMs: this.peerRtt.get(peerId) ?? 18,
+        rankTier: data.rankTier,
+        rating: data.rating,
+        currentGameId: this.gameId,
+        currentRoomCode: data.currentRoomCode,
+        romReady: data.romReady,
+        searchingQuickMatch: data.searchingQuickMatch,
+        searchingRanked: Boolean(data.searchingRanked),
+      });
+      if (data.activeMatch) activeMatchesByPeer.set(peerId, data.activeMatch);
+      else activeMatchesByPeer.delete(peerId);
+      emitState();
+      tryPairQuickMatch();
+    });
+
+    chatAction.onMessage((msg) => {
+      this.onChatMessage?.(msg);
+    });
+
+    chalAction.onMessage((payload, { peerId }) => {
+      if (payload.kind === 'offer') {
+        this.onChallengeOffer?.(payload.challenge, peerId, Boolean(payload.fromHasRom));
+      } else if (payload.kind === 'accept' && payload.roomCode) {
+        this.onChallengeAccepted?.(
+          payload.roomCode,
+          payload.challenge.gameId,
+          payload.challenge.format,
+          payload.challengerIsHost !== false
+        );
+      } else if (payload.kind === 'decline') {
+        this.onChallengeDeclined?.(payload.challenge.toNickname);
+      }
+    });
+
+    qmAction.onMessage((payload) => {
+      if (this.qmLock) return;
+      if (payload.guestPeerId === this.localPeerId) {
+        this.qmLock = true;
+        this.onQuickMatchFound?.(payload.roomCode, payload.gameId, false, Boolean(payload.ranked));
+      }
+    });
+
+    const measurePeer = (peerId: string) => {
+      void room.ping(peerId).then((ms) => {
+        this.peerRtt.set(peerId, Math.max(1, Math.round(ms)));
+        emitState();
+      }).catch(() => {});
+    };
+
+    room.onPeerJoin(({ peerId }) => {
+      if (this.selfPresence) {
+        void presAction.send(this.selfPresence, { target: peerId }).catch(() => {});
+      }
+      measurePeer(peerId);
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      this.peers.delete(peerId);
+      this.peerRtt.delete(peerId);
+      activeMatchesByPeer.delete(peerId);
+      emitState();
+    });
+
+    // Emit initial self presence immediately so lobby shows real user count (>= 1)
+    emitState();
+
+    this.pingTimer = setInterval(() => {
+      if (this.pingsPaused) return;
+      for (const peerId of this.peers.keys()) {
+        measurePeer(peerId);
+      }
+    }, 5000);
+  }
+
+  public setPingsPaused(paused: boolean): void {
+    this.pingsPaused = paused;
+  }
+
+  public updatePresence(patch: Partial<SelfPresencePayload>): void {
+    if (!this.selfPresence) return;
+    this.selfPresence = { ...this.selfPresence, ...patch };
+    if (!this.selfPresence.searchingQuickMatch && !this.selfPresence.searchingRanked) {
+      this.qmLock = false;
+    }
+    void this.presAction?.send(this.selfPresence).catch(() => {});
+  }
+
+  public sendChat(text: string): ChatMessage | null {
+    if (!this.selfPresence) return null;
+    const msg: ChatMessage = {
+      id: `lc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      channelId: this.gameId,
+      senderId: this.selfPresence.id,
+      senderName: this.selfPresence.nickname,
+      text: text.trim().slice(0, 300),
+      timestamp: Date.now(),
+      kind: 'user',
+    };
+    void this.chatAction?.send(msg).catch(() => {});
+    return msg;
+  }
+
+  public sendChallenge(targetPeerId: string, offer: ChallengeOffer, fromHasRom = true): void {
+    void this.chalAction?.send({ kind: 'offer', challenge: offer, fromHasRom }, { target: targetPeerId }).catch(() => {});
+  }
+
+  public respondChallenge(
+    targetPeerId: string,
+    offer: ChallengeOffer,
+    accept: boolean,
+    roomCode?: string,
+    challengerIsHost = true
+  ): void {
+    void this.chalAction?.send(
+      { kind: accept ? 'accept' : 'decline', challenge: offer, roomCode, challengerIsHost },
+      { target: targetPeerId }
+    ).catch(() => {});
+  }
+
+  public leave(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    void this.room?.leave().catch(() => {});
+    this.room = null;
+    this.peers.clear();
+    this.peerRtt.clear();
+    this.presAction = null;
+    this.chatAction = null;
+    this.chalAction = null;
+    this.qmAction = null;
+  }
+}
+
+/**
+ * Zero-cost serverless P2P Room Session (handles Invite Links `/?room=CODE`, KOTH, Room Chat,
+ * 60 FPS WebRTC MediaStream Host->P2/Spectators, and 60Hz P2 controller inputs!).
+ */
+export type StreamQualityPreset = 'low-latency' | 'balanced' | 'high';
+
+const QUALITY_BITRATE: Record<StreamQualityPreset, number> = {
+  'low-latency': 1_500_000, // 1.5 Mbps — crisp for 384x224 arcade, zero upload bufferbloat
+  balanced: 2_400_000,      // 2.4 Mbps
+  high: 4_500_000,          // 4.5 Mbps
+};
+
+export interface LiveRtcTelemetry {
+  codec: string | null;
+  jitterMs: number;
+  packetLossPct: number;
+  bitrateKbps: number;
+}
+
+export class P2PRoomSession {
+  private room: Room | null = null;
+  private state: RoomState | null = null;
+  private isHost = false;
+  private publishedStream: MediaStream | null = null;
+  private latestRemoteStream: MediaStream | null = null;
+  private streamQuality: StreamQualityPreset = 'low-latency';
+  private readonly udpChannels = new Map<string, RTCDataChannel>();
+
+  private stateAction: MessageAction<RoomState> | null = null;
+  private cmdAction: MessageAction<Record<string, unknown>> | null = null;
+  private chatAction: MessageAction<ChatMessage> | null = null;
+  private startAction: MessageAction<{ seed: number; p1Id: string; p2Id: string; transportMode: 'host-stream' | 'rollback' }> | null = null;
+  private p2InAction: MessageAction<number> | null = null;
+  private romCtlAction: MessageAction<{ kind: 'req' | 'err'; message?: string }> | null = null;
+  private romBinAction: MessageAction<Blob> | null = null;
+  private lsInAction: MessageAction<Array<[number, number]>> | null = null;
+  private lsReadyAction: MessageAction<{ role: 'p1' | 'p2' }> | null = null;
+  private pauseAction: MessageAction<{ paused: boolean; by: string }> | null = null;
+  private resetAction: MessageAction<{ by: string }> | null = null;
+  private rankedResultAction: MessageAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }> | null = null;
+
+  public onStateChange?: (room: RoomState) => void;
+  public onChatMessage?: (msg: ChatMessage) => void;
+  public onMatchStarted?: (payload: { seed: number; p1Id: string; p2Id: string; transportMode: 'host-stream' | 'rollback' }) => void;
+  public onRemoteStream?: (stream: MediaStream, fromPeerId: string) => void;
+  public onRemoteP2Input?: (mask: number) => void;
+  public onRomRequested?: (fromPeerId: string) => void;
+  public onRomReceiveProgress?: (percent: number, fileName: string, totalBytes: number) => void;
+  public onRomReceived?: (fileName: string, blob: Blob) => void;
+  public onRomError?: (message: string) => void;
+  public onLockstepInput?: (frame: number, mask: number) => void;
+  public onLockstepReady?: (role: 'p1' | 'p2') => void;
+  public onUdpChannelState?: (active: boolean) => void;
+  public onRemotePauseState?: (paused: boolean, byNickname: string) => void;
+  public onRemoteRestartMatch?: (byNickname: string) => void;
+  public onRankedResult?: (payload: { winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }) => void;
+
+  public open(opts: {
+    code: string;
+    gameId: string;
+    format: MatchFormat;
+    mode: 'versus' | 'koth' | 'tournament';
+    isHost: boolean;
+    preferredRole?: 'p1' | 'p2' | 'spectator';
+    member: Omit<RoomMember, 'role'>;
+  }): void {
+    this.close();
+    const code = opts.code.toUpperCase();
+    this.isHost = opts.isHost;
+
+    const room = joinRoom({ appId: APP_ID, rtcConfig: RTC_CONFIG }, `room:${code}`);
+    this.room = room;
+
+    const stateAction = room.makeAction<RoomState>('rstate');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const cmdAction = room.makeAction<any>('rcmd');
+    const chatAction = room.makeAction<ChatMessage>('rchat');
+    const startAction = room.makeAction<{ seed: number; p1Id: string; p2Id: string; transportMode: 'host-stream' | 'rollback' }>('rstart');
+    const p2InAction = room.makeAction<number>('p2in');
+    const romCtlAction = room.makeAction<{ kind: 'req' | 'err'; message?: string }>('romctl');
+    const romBinAction = room.makeAction<Blob>('rombin');
+    const lsInAction = room.makeAction<Array<[number, number]>>('lsin');
+    const lsReadyAction = room.makeAction<{ role: 'p1' | 'p2' }>('lsrdy');
+    const pauseAction = room.makeAction<{ paused: boolean; by: string }>('rpause');
+    const resetAction = room.makeAction<{ by: string }>('rreset');
+    const rankedResultAction = room.makeAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }>('rkres');
+
+    this.stateAction = stateAction;
+    this.cmdAction = cmdAction;
+    this.chatAction = chatAction;
+    this.startAction = startAction;
+    this.p2InAction = p2InAction;
+    this.romCtlAction = romCtlAction;
+    this.romBinAction = romBinAction;
+    this.lsInAction = lsInAction;
+    this.lsReadyAction = lsReadyAction;
+    this.pauseAction = pauseAction;
+    this.resetAction = resetAction;
+    this.rankedResultAction = rankedResultAction;
+
+    const peerIdToMemberId = new Map<string, string>();
+
+    if (opts.isHost) {
+      this.state = {
+        code,
+        gameId: opts.gameId,
+        format: opts.format,
+        mode: opts.mode,
+        transportMode: 'host-stream',
+        kothRule: 'winner-stays',
+        hostId: opts.member.id,
+        members: [{ ...opts.member, role: 'p1' }],
+        queue: [],
+        score: { p1: 0, p2: 0 },
+        streak: 0,
+        status: 'waiting',
+        createdAt: Date.now(),
+      };
+      this.onStateChange?.(this.state);
+    } else {
+      this.state = {
+        code,
+        gameId: opts.gameId,
+        format: opts.format,
+        mode: opts.mode,
+        transportMode: 'host-stream',
+        kothRule: 'winner-stays',
+        hostId: '',
+        members: [{ ...opts.member, role: opts.preferredRole ?? 'p2' }],
+        queue: [],
+        score: { p1: 0, p2: 0 },
+        streak: 0,
+        status: 'waiting',
+        createdAt: Date.now(),
+      };
+      this.onStateChange?.(this.state);
+    }
+
+    const broadcastState = () => {
+      if (!this.state) return;
+      void stateAction.send(this.state).catch(() => {});
+      this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+    };
+
+    stateAction.onMessage((incoming) => {
+      if (!this.isHost) {
+        this.state = incoming;
+        this.onStateChange?.(incoming);
+      }
+    });
+
+    chatAction.onMessage((msg) => this.onChatMessage?.(msg));
+
+    startAction.onMessage((payload) => {
+      if (this.state) {
+        this.state = { ...this.state, status: 'in-match' };
+        this.onStateChange?.(this.state);
+      }
+      this.onMatchStarted?.(payload);
+    });
+
+    p2InAction.onMessage((mask) => {
+      this.onRemoteP2Input?.(mask);
+    });
+
+    romCtlAction.onMessage((msg, { peerId }) => {
+      if (msg.kind === 'req') {
+        this.onRomRequested?.(peerId);
+      } else if (msg.kind === 'err') {
+        this.onRomError?.(msg.message ?? 'Erro ao transferir ROM temporária');
+      }
+    });
+
+    romBinAction.onReceiveProgress((progress, { metadata }) => {
+      const meta = (metadata ?? {}) as { fileName?: string; size?: number };
+      this.onRomReceiveProgress?.(
+        Math.min(100, Math.round(progress * 100)),
+        String(meta.fileName ?? 'rom.zip'),
+        Number(meta.size ?? 0)
+      );
+    });
+
+    romBinAction.onMessage((data, { metadata }) => {
+      const meta = (metadata ?? {}) as { fileName?: string };
+      const blob = data instanceof Blob ? data : new Blob([data as BlobPart], { type: 'application/octet-stream' });
+      this.onRomReceived?.(String(meta.fileName ?? 'rom.zip'), blob);
+    });
+
+    lsInAction.onMessage((batch) => {
+      if (!Array.isArray(batch)) return;
+      for (const entry of batch) {
+        if (Array.isArray(entry) && entry.length >= 2) {
+          this.onLockstepInput?.(entry[0], entry[1]);
+        }
+      }
+    });
+
+    lsReadyAction.onMessage(({ role }) => {
+      this.onLockstepReady?.(role);
+    });
+
+    pauseAction.onMessage(({ paused, by }) => {
+      this.onRemotePauseState?.(paused, by);
+    });
+
+    resetAction.onMessage(({ by }) => {
+      this.onRemoteRestartMatch?.(by);
+    });
+
+    rankedResultAction.onMessage((payload) => {
+      this.onRankedResult?.(payload);
+    });
+
+    cmdAction.onMessage((cmd, { peerId }) => {
+      if (!this.isHost || !this.state) return;
+      const action = String(cmd.action ?? '');
+
+      if (action === 'join') {
+        const m = cmd.member as Omit<RoomMember, 'role'>;
+        const pref = cmd.preferredRole as RoomMember['role'] | undefined;
+        peerIdToMemberId.set(peerId, m.id);
+        const existing = this.state.members.find((x) => x.id === m.id);
+        if (!existing) {
+          const hasP1 = this.state.members.some((x) => x.role === 'p1');
+          const hasP2 = this.state.members.some((x) => x.role === 'p2');
+          const role: RoomMember['role'] =
+            pref === 'spectator' ? 'spectator' : !hasP1 ? 'p1' : !hasP2 ? 'p2' : 'spectator';
+          this.state.members.push({ ...m, role });
+          if (role === 'spectator' && this.state.mode === 'koth') {
+            this.state.queue.push(m.id);
+          }
+        }
+        broadcastState();
+        if (this.state.status === 'in-match' && this.publishedStream) {
+          void room.addStream(this.publishedStream, { target: peerId }).catch(() => {});
+          const p1 = this.state.members.find((x) => x.role === 'p1');
+          const p2 = this.state.members.find((x) => x.role === 'p2');
+          if (p1 && p2) {
+            void startAction.send(
+              { seed: 1, p1Id: p1.id, p2Id: p2.id, transportMode: this.state.transportMode },
+              { target: peerId }
+            ).catch(() => {});
+          }
+        }
+      } else if (action === 'set_role') {
+        const memberId = String(cmd.memberId);
+        const role = cmd.role as RoomMember['role'];
+        this.applyRoleChange(memberId, role);
+        broadcastState();
+      } else if (action === 'set_ready') {
+        const memberId = String(cmd.memberId);
+        const m = this.state.members.find((x) => x.id === memberId);
+        if (m) {
+          m.ready = Boolean(cmd.ready);
+          if (cmd.romHash !== undefined) m.romHash = (cmd.romHash as string | null) ?? null;
+          broadcastState();
+        }
+      }
+    });
+
+    room.onPeerStream((stream, { peerId }) => {
+      this.latestRemoteStream = stream;
+      this.tuneLowLatencyReceiver();
+      this.onRemoteStream?.(stream, peerId);
+    }, { replay: true });
+
+    room.onPeerJoin(({ peerId }) => {
+      this.attachUdpDataChannel(peerId);
+      if (this.isHost && this.state) {
+        void stateAction.send(this.state, { target: peerId }).catch(() => {});
+        if (this.publishedStream) {
+          void room.addStream(this.publishedStream, { target: peerId }).then(() => {
+            this.boostVideoEncoding();
+          }).catch(() => {});
+        }
+      } else {
+        void cmdAction.send(
+          { action: 'join', member: opts.member, preferredRole: opts.preferredRole },
+          { target: peerId }
+        ).catch(() => {});
+      }
+    });
+
+    room.onPeerLeave(({ peerId }) => {
+      const dc = this.udpChannels.get(peerId);
+      if (dc) {
+        try { dc.close(); } catch { /* ignore */ }
+        this.udpChannels.delete(peerId);
+        this.onUdpChannelState?.(this.hasOpenUdpChannel());
+      }
+      if (!this.isHost || !this.state) return;
+      const memberId = peerIdToMemberId.get(peerId);
+      peerIdToMemberId.delete(peerId);
+      if (memberId) {
+        this.state.members = this.state.members.filter((m) => m.id !== memberId);
+        this.state.queue = this.state.queue.filter((id) => id !== memberId);
+        broadcastState();
+      }
+    });
+  }
+
+  private applyRoleChange(memberId: string, role: RoomMember['role']): void {
+    if (!this.state) return;
+    const member = this.state.members.find((m) => m.id === memberId);
+    if (!member) return;
+    if (role !== 'spectator') {
+      const occupied = this.state.members.find((m) => m.role === role && m.id !== memberId);
+      if (occupied) occupied.role = 'spectator';
+    }
+    member.role = role;
+  }
+
+  public setRole(memberId: string, role: RoomMember['role']): void {
+    if (this.isHost && this.state) {
+      this.applyRoleChange(memberId, role);
+      void this.stateAction?.send(this.state).catch(() => {});
+      this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+    } else {
+      void this.cmdAction?.send({ action: 'set_role', memberId, role }).catch(() => {});
+    }
+  }
+
+  public setTransport(transportMode: 'host-stream' | 'rollback'): void {
+    if (!this.isHost || !this.state) return;
+    this.state = { ...this.state, transportMode };
+    void this.stateAction?.send(this.state).catch(() => {});
+    this.onStateChange?.(this.state);
+  }
+
+  public setReady(memberId: string, ready: boolean, romHash: string | null): void {
+    if (this.isHost && this.state) {
+      const m = this.state.members.find((x) => x.id === memberId);
+      if (m) {
+        m.ready = ready;
+        m.romHash = romHash;
+        void this.stateAction?.send(this.state).catch(() => {});
+        this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+      }
+    } else {
+      void this.cmdAction?.send({ action: 'set_ready', memberId, ready, romHash }).catch(() => {});
+    }
+  }
+
+  public updateScore(p1Delta: number, p2Delta: number, reset = false): void {
+    if (!this.isHost || !this.state) return;
+    this.state = {
+      ...this.state,
+      score: reset
+        ? { p1: 0, p2: 0 }
+        : {
+            p1: Math.max(0, this.state.score.p1 + p1Delta),
+            p2: Math.max(0, this.state.score.p2 + p2Delta),
+          },
+    };
+    void this.stateAction?.send(this.state).catch(() => {});
+    this.onStateChange?.(this.state);
+  }
+
+  public swapSides(): void {
+    if (!this.isHost || !this.state) return;
+    const p1 = this.state.members.find((m) => m.role === 'p1');
+    const p2 = this.state.members.find((m) => m.role === 'p2');
+    if (p1) p1.role = 'p2';
+    if (p2) p2.role = 'p1';
+    this.state = {
+      ...this.state,
+      members: [...this.state.members],
+      score: { p1: this.state.score.p2, p2: this.state.score.p1 },
+    };
+    void this.stateAction?.send(this.state).catch(() => {});
+    this.onStateChange?.(this.state);
+  }
+
+  public kothRotate(winner: 'p1' | 'p2'): void {
+    if (!this.isHost || !this.state || this.state.queue.length === 0) return;
+    const loserRole = winner === 'p1' ? 'p2' : 'p1';
+    const loser = this.state.members.find((m) => m.role === loserRole);
+    const nextId = this.state.queue.shift();
+    const nextMember = this.state.members.find((m) => m.id === nextId);
+    if (loser && nextMember) {
+      loser.role = 'spectator';
+      this.state.queue.push(loser.id);
+      nextMember.role = loserRole;
+      this.state.score = { p1: 0, p2: 0 };
+      this.state.streak = winner === 'p1' ? this.state.streak + 1 : 1;
+      void this.stateAction?.send(this.state).catch(() => {});
+      this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+    }
+  }
+
+  public startMatch(): void {
+    if (!this.isHost || !this.state) return;
+    const p1 = this.state.members.find((m) => m.role === 'p1');
+    const p2 = this.state.members.find((m) => m.role === 'p2');
+    if (!p1 || !p2) return;
+    this.state = { ...this.state, status: 'in-match' };
+    void this.stateAction?.send(this.state).catch(() => {});
+    this.onStateChange?.(this.state);
+    const payload = {
+      seed: Math.floor(Math.random() * 0xffffffff),
+      p1Id: p1.id,
+      p2Id: p2.id,
+      transportMode: this.state.transportMode,
+    };
+    void this.startAction?.send(payload).catch(() => {});
+    this.onMatchStarted?.(payload);
+  }
+
+  public sendChat(senderId: string, senderName: string, text: string): ChatMessage | null {
+    if (!this.state) return null;
+    const msg: ChatMessage = {
+      id: `rc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      channelId: this.state.code,
+      senderId,
+      senderName,
+      text: text.trim().slice(0, 300),
+      timestamp: Date.now(),
+      kind: 'user',
+    };
+    void this.chatAction?.send(msg).catch(() => {});
+    return msg;
+  }
+
+  private tuneLowLatencyReceiver(): void {
+    if (!this.room) return;
+    const apply = () => {
+      if (!this.room) return;
+      for (const peer of Object.values(this.room.getPeers())) {
+        const pc = peer.connection;
+        if (!pc) continue;
+        for (const receiver of pc.getReceivers()) {
+          try {
+            const r = receiver as RTCRtpReceiver & {
+              playoutDelayHint?: number;
+              jitterBufferTarget?: number;
+            };
+            if ('playoutDelayHint' in r) r.playoutDelayHint = 0;
+            if ('jitterBufferTarget' in r) r.jitterBufferTarget = 0;
+          } catch {
+            // ignore unsupported browser property
+          }
+        }
+      }
+    };
+    apply();
+    setTimeout(apply, 500);
+    setTimeout(apply, 2000);
+  }
+
+  private boostVideoEncoding(): void {
+    if (!this.room) return;
+    const targetBitrate = QUALITY_BITRATE[this.streamQuality];
+    const preferFramerate = this.streamQuality !== 'high';
+    const apply = () => {
+      if (!this.room) return;
+      const peers = this.room.getPeers();
+      for (const peer of Object.values(peers)) {
+        const pc = peer.connection;
+        if (!pc) continue;
+        // Prefer GPU hardware-accelerated H.264 codec when available to cut CPU & encoding latency
+        try {
+          const caps = RTCRtpSender.getCapabilities?.('video');
+          if (caps?.codecs?.length) {
+            const h264 = caps.codecs.filter((c) => c.mimeType.toLowerCase() === 'video/h264');
+            const others = caps.codecs.filter((c) => c.mimeType.toLowerCase() !== 'video/h264');
+            if (h264.length > 0) {
+              for (const tr of pc.getTransceivers()) {
+                if (tr.sender.track?.kind === 'video' && typeof tr.setCodecPreferences === 'function') {
+                  tr.setCodecPreferences([...h264, ...others]);
+                }
+              }
+            }
+          }
+        } catch {
+          // ignore if browser disallows changing codec prefs post-negotiation
+        }
+        for (const sender of pc.getSenders()) {
+          if (sender.track?.kind !== 'video') continue;
+          try {
+            const params = sender.getParameters();
+            if (!params.encodings || params.encodings.length === 0) {
+              params.encodings = [{}];
+            }
+            params.encodings[0].maxBitrate = targetBitrate;
+            params.encodings[0].maxFramerate = 60;
+            params.encodings[0].scaleResolutionDownBy = 1.0;
+            (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
+              preferFramerate ? 'maintain-framerate' : 'maintain-resolution';
+            void sender.setParameters(params).catch(() => {});
+          } catch {
+            // ignore unsupported browser parameter
+          }
+        }
+      }
+    };
+    apply();
+    setTimeout(apply, 600);
+    setTimeout(apply, 2000);
+  }
+
+  public setStreamQuality(preset: StreamQualityPreset): void {
+    this.streamQuality = preset;
+    if (this.publishedStream) {
+      for (const track of this.publishedStream.getVideoTracks()) {
+        try {
+          if ('contentHint' in track) {
+            track.contentHint = preset === 'high' ? 'detail' : 'motion';
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.boostVideoEncoding();
+  }
+
+  public publishVideoStream(stream: MediaStream): void {
+    for (const track of stream.getVideoTracks()) {
+      try {
+        if ('contentHint' in track) {
+          // 'motion' prevents Chromium from buffering frames for sharpness (critical for fighting games!)
+          track.contentHint = this.streamQuality === 'high' ? 'detail' : 'motion';
+        }
+      } catch {
+        // ignore
+      }
+    }
+    this.publishedStream = stream;
+    void this.room?.addStream(stream).then(() => {
+      this.boostVideoEncoding();
+    }).catch(() => {});
+  }
+
+  /**
+   * Opens a pre-negotiated pure-UDP DataChannel (ordered: false, maxRetransmits: 0) on the existing
+   * WebRTC RTCPeerConnection — eliminates TCP-like head-of-line blocking on Wi-Fi packet loss!
+   */
+  private attachUdpDataChannel(peerId: string): void {
+    if (!this.room || this.udpChannels.has(peerId)) return;
+    const peer = this.room.getPeers()[peerId];
+    const pc = peer?.connection;
+    if (!pc) return;
+    try {
+      const dc = pc.createDataChannel('fc-udp-inputs', {
+        negotiated: true,
+        id: 77,
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      dc.binaryType = 'arraybuffer';
+      dc.onopen = () => this.onUdpChannelState?.(this.hasOpenUdpChannel());
+      dc.onclose = () => {
+        this.udpChannels.delete(peerId);
+        this.onUdpChannelState?.(this.hasOpenUdpChannel());
+      };
+      dc.onmessage = (ev) => {
+        if (!(ev.data instanceof ArrayBuffer) || ev.data.byteLength < 3) return;
+        const view = new DataView(ev.data);
+        const type = view.getUint8(0);
+        if (type === 1) {
+          const mask = view.getUint16(1, true);
+          this.onRemoteP2Input?.(mask);
+        } else if (type === 2) {
+          const count = view.getUint8(1);
+          let off = 2;
+          for (let i = 0; i < count && off + 6 <= ev.data.byteLength; i++) {
+            const frame = view.getUint32(off, true);
+            const mask = view.getUint16(off + 4, true);
+            off += 6;
+            this.onLockstepInput?.(frame, mask);
+          }
+        }
+      };
+      this.udpChannels.set(peerId, dc);
+    } catch {
+      // fallback silently to Trystero reliable DataChannel
+    }
+  }
+
+  public hasOpenUdpChannel(): boolean {
+    for (const dc of this.udpChannels.values()) {
+      if (dc.readyState === 'open') return true;
+    }
+    return false;
+  }
+
+  private broadcastUdpBinary(buf: ArrayBuffer): boolean {
+    let sentAny = false;
+    for (const dc of this.udpChannels.values()) {
+      if (dc.readyState === 'open') {
+        try {
+          dc.send(buf);
+          sentAny = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return sentAny;
+  }
+
+  public sendP2Input(mask: number): void {
+    const clean = mask & 0xffff;
+    const buf = new ArrayBuffer(3);
+    const view = new DataView(buf);
+    view.setUint8(0, 1);
+    view.setUint16(1, clean, true);
+    if (!this.broadcastUdpBinary(buf)) {
+      void this.p2InAction?.send(clean).catch(() => {});
+    }
+  }
+
+  public requestEphemeralRom(): void {
+    void this.romCtlAction?.send({ kind: 'req' }).catch(() => {});
+  }
+
+  public sendRomError(targetPeerId: string, message: string): void {
+    void this.romCtlAction?.send({ kind: 'err', message }, { target: targetPeerId }).catch(() => {});
+  }
+
+  public async sendEphemeralRom(
+    targetPeerId: string,
+    fileName: string,
+    blob: Blob,
+    onProgress?: (percent: number) => void
+  ): Promise<void> {
+    if (!this.romBinAction) return;
+    await this.romBinAction.send(blob, {
+      target: targetPeerId,
+      metadata: { fileName, size: blob.size },
+      onProgress: (p) => onProgress?.(Math.min(100, Math.round(p * 100))),
+    });
+  }
+
+  public sendLockstepReady(role: 'p1' | 'p2'): void {
+    void this.lsReadyAction?.send({ role }).catch(() => {});
+  }
+
+  public sendPauseState(paused: boolean, byNickname: string): void {
+    void this.pauseAction?.send({ paused, by: byNickname }).catch(() => {});
+  }
+
+  public sendRestartMatch(byNickname: string): void {
+    void this.resetAction?.send({ by: byNickname }).catch(() => {});
+  }
+
+  public broadcastRankedResult(payload: {
+    winnerRole: 'p1' | 'p2';
+    p1Rating: number;
+    p2Rating: number;
+    gameId: string;
+  }): void {
+    void this.rankedResultAction?.send(payload).catch(() => {});
+    this.onRankedResult?.(payload);
+  }
+
+  private lastVideoBytes = 0;
+  private lastStatsTs = 0;
+
+  public async getLiveTelemetry(): Promise<LiveRtcTelemetry | null> {
+    if (!this.room) return null;
+    const peers = Object.values(this.room.getPeers());
+    const pc = peers[0]?.connection;
+    if (!pc) return null;
+    try {
+      const report = await pc.getStats();
+      const codecs = new Map<string, string>();
+      let codec: string | null = null;
+      let jitterMs = 0;
+      let packetLossPct = 0;
+      let bitrateKbps = 0;
+
+      report.forEach((stat) => {
+        if (stat.type === 'codec' && typeof stat.mimeType === 'string') {
+          codecs.set(stat.id, stat.mimeType.replace(/^video\//i, '').toUpperCase());
+        }
+      });
+
+      report.forEach((stat) => {
+        if ((stat.type === 'inbound-rtp' || stat.type === 'outbound-rtp') && stat.kind === 'video') {
+          if (stat.codecId && codecs.has(stat.codecId)) {
+            codec = codecs.get(stat.codecId) ?? null;
+          }
+          if (typeof stat.jitter === 'number') {
+            jitterMs = Math.round(stat.jitter * 1000);
+          }
+          if (typeof stat.packetsLost === 'number' && typeof stat.packetsReceived === 'number') {
+            const total = stat.packetsLost + stat.packetsReceived;
+            if (total > 0) packetLossPct = Number(((stat.packetsLost / total) * 100).toFixed(1));
+          }
+          const bytes = Number(stat.bytesReceived ?? stat.bytesSent ?? 0);
+          const now = Number(stat.timestamp ?? performance.now());
+          if (this.lastStatsTs > 0 && now > this.lastStatsTs && bytes >= this.lastVideoBytes) {
+            const sec = (now - this.lastStatsTs) / 1000;
+            bitrateKbps = Math.round(((bytes - this.lastVideoBytes) * 8) / 1000 / sec);
+          }
+          this.lastVideoBytes = bytes;
+          this.lastStatsTs = now;
+        }
+      });
+
+      return { codec, jitterMs, packetLossPct, bitrateKbps };
+    } catch {
+      return null;
+    }
+  }
+
+  public sendLockstepBatch(entries: Array<[number, number]>): void {
+    const count = Math.min(8, entries.length);
+    if (count === 0) return;
+    const buf = new ArrayBuffer(2 + count * 6);
+    const view = new DataView(buf);
+    view.setUint8(0, 2);
+    view.setUint8(1, count);
+    for (let i = 0; i < count; i++) {
+      view.setUint32(2 + i * 6, entries[i][0] >>> 0, true);
+      view.setUint16(6 + i * 6, entries[i][1] & 0xffff, true);
+    }
+    if (!this.broadcastUdpBinary(buf)) {
+      void this.lsInAction?.send(entries).catch(() => {});
+    }
+  }
+
+  public async measurePeerRtt(): Promise<number | null> {
+    if (!this.room) return null;
+    const peerIds = Object.keys(this.room.getPeers());
+    if (peerIds.length === 0) return null;
+    try {
+      const ms = await this.room.ping(peerIds[0]);
+      return Math.max(1, Math.round(ms));
+    } catch {
+      return null;
+    }
+  }
+
+  public getRemoteStream(): MediaStream | null {
+    return this.latestRemoteStream;
+  }
+
+  public getState(): RoomState | null {
+    return this.state;
+  }
+
+  public close(): void {
+    if (this.publishedStream && this.room) {
+      try {
+        this.room.removeStream(this.publishedStream);
+      } catch {
+        // ignore
+      }
+    }
+    for (const dc of this.udpChannels.values()) {
+      try { dc.close(); } catch { /* ignore */ }
+    }
+    this.udpChannels.clear();
+    this.publishedStream = null;
+    this.latestRemoteStream = null;
+    void this.room?.leave().catch(() => {});
+    this.room = null;
+    this.state = null;
+  }
+}

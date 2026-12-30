@@ -1,0 +1,587 @@
+import { Nostalgist } from 'nostalgist';
+import { InputBit, type EmulatorCoreId } from '@fightcade-neo/shared';
+import type { InputProfile } from './input-manager.js';
+
+export const P2_BIT_TO_RETROARCH_BUTTON: ReadonlyArray<{ bit: number; button: string }> = [
+  { bit: InputBit.UP, button: 'up' },
+  { bit: InputBit.DOWN, button: 'down' },
+  { bit: InputBit.LEFT, button: 'left' },
+  { bit: InputBit.RIGHT, button: 'right' },
+  { bit: InputBit.LP, button: 'y' },
+  { bit: InputBit.MP, button: 'x' },
+  { bit: InputBit.HP, button: 'l' },
+  { bit: InputBit.LK, button: 'b' },
+  { bit: InputBit.MK, button: 'a' },
+  { bit: InputBit.HK, button: 'r' },
+  { bit: InputBit.START, button: 'start' },
+  { bit: InputBit.COIN, button: 'select' },
+];
+
+/**
+ * Computes which RetroArch buttons transitioned pressed/released between two 16-bit input masks.
+ */
+export function diffInputMaskTransitions(
+  prevMask: number,
+  nextMask: number
+): { pressed: string[]; released: string[] } {
+  const changed = (prevMask ^ nextMask) & 0xffff;
+  if (changed === 0) return { pressed: [], released: [] };
+  const pressed: string[] = [];
+  const released: string[] = [];
+  for (const { bit, button } of P2_BIT_TO_RETROARCH_BUTTON) {
+    if ((changed & bit) !== 0) {
+      if ((nextMask & bit) !== 0) pressed.push(button);
+      else released.push(button);
+    }
+  }
+  return { pressed, released };
+}
+
+/**
+ * Translates browser KeyboardEvent.code (e.g. "KeyW", "ShiftRight", "Enter", "ArrowUp")
+ * into RetroArch's retroarch.cfg key names ("w", "rshift", "enter", "up").
+ */
+export function codeToRetroArchKey(code: string): string {
+  if (!code) return 'nul';
+  if (code.startsWith('Key')) return code.slice(3).toLowerCase();
+  if (code.startsWith('Digit')) return code.slice(5);
+  const map: Record<string, string> = {
+    ArrowUp: 'up',
+    ArrowDown: 'down',
+    ArrowLeft: 'left',
+    ArrowRight: 'right',
+    Enter: 'enter',
+    Space: 'space',
+    ShiftLeft: 'shift',
+    ShiftRight: 'rshift',
+    ControlLeft: 'ctrl',
+    ControlRight: 'rctrl',
+    AltLeft: 'alt',
+    AltRight: 'ralt',
+    Backspace: 'backspace',
+    Tab: 'tab',
+    Semicolon: 'semicolon',
+    Quote: 'quote',
+    Comma: 'comma',
+    Period: 'period',
+    Slash: 'slash',
+    BracketLeft: 'leftbracket',
+    BracketRight: 'rightbracket',
+    Minus: 'minus',
+    Equal: 'equals',
+  };
+  return map[code] ?? code.toLowerCase();
+}
+
+export interface EmulatorLogEntry {
+  id: number;
+  timestamp: number;
+  level: 'info' | 'warn' | 'error';
+  source: string;
+  message: string;
+}
+
+export interface BootProgress {
+  percent: number;
+  stage: string;
+  done: boolean;
+  failed: boolean;
+}
+
+export interface NostalgistLaunchOptions {
+  core: Exclude<EmulatorCoreId, 'neofighter'>;
+  /** Exact shortname expected by libretro core (e.g. "sfiii3n.zip" for FBNeo!) */
+  romFileName: string;
+  romBlob: Blob;
+  biosFiles?: { fileName: string; blob: Blob }[];
+  canvas: HTMLCanvasElement;
+  inputProfile?: InputProfile;
+  /** When true (Lockstep P2P mode), P1 uses virtual non-colliding keys driven strictly via setPlayer1InputMask */
+  virtualP1Inputs?: boolean;
+  onLog?: (entry: Omit<EmulatorLogEntry, 'id'>) => void;
+  onProgress?: (progress: BootProgress) => void;
+}
+
+/**
+ * Real Libretro WebAssembly Emulator Core wrapper powered by Nostalgist.js.
+ * Includes full-coverage Emscripten/RetroArch diagnostics, boot progress callbacks,
+ * and `audio_sync: false` to prevent browser autoplay policies (e.g. Opera GX) from stalling frame 0.
+ */
+export class NostalgistWasmCore {
+  private instance: Nostalgist | null = null;
+  private isPaused = false;
+  private isMuted = false;
+  private lockstepActive = false;
+  private activeCore: string | null = null;
+  private lastP1Mask = 0;
+  private lastP2Mask = 0;
+
+  public async launch(options: NostalgistLaunchOptions): Promise<void> {
+    await this.destroy();
+
+    const emit = (level: EmulatorLogEntry['level'], source: string, message: string) => {
+      options.onLog?.({ timestamp: Date.now(), level, source, message });
+    };
+    const progress = (percent: number, stage: string, done = false, failed = false) => {
+      options.onProgress?.({ percent, stage, done, failed });
+    };
+
+    const t0 = performance.now();
+    progress(35, `Baixando/carregando core WASM "${options.core}"...`);
+    emit(
+      'info',
+      'engine',
+      `Inicializando core "${options.core}" com ROM "${options.romFileName}" (${(options.romBlob.size / (1024 * 1024)).toFixed(2)} MB)...`
+    );
+
+    if (options.biosFiles && options.biosFiles.length > 0) {
+      emit('info', 'engine', `BIOS anexadas: ${options.biosFiles.map((b) => b.fileName).join(', ')}`);
+    }
+
+    const onContextLost = (e: Event) => {
+      emit('error', 'webgl', `WebGL context LOST: ${e.type}`);
+    };
+    options.canvas.addEventListener('webglcontextlost', onContextLost);
+
+    const kb = options.inputProfile?.keyboard;
+    const p1VirtualBindings: Record<string, string | boolean> = {
+      input_autodetect_enable: false,
+      input_player1_up: 'leftbracket',
+      input_player1_down: 'rightbracket',
+      input_player1_left: 'minus',
+      input_player1_right: 'equals',
+      input_player1_y: 'comma',
+      input_player1_x: 'period',
+      input_player1_l: 'slash',
+      input_player1_b: 'semicolon',
+      input_player1_a: 'quote',
+      input_player1_r: 'backquote',
+      input_player1_start: 'insert',
+      input_player1_select: 'del',
+    };
+    const p1DirectBindings: Record<string, string | boolean> = kb
+      ? {
+          input_autodetect_enable: true,
+          input_player1_up: codeToRetroArchKey(kb.UP),
+          input_player1_down: codeToRetroArchKey(kb.DOWN),
+          input_player1_left: codeToRetroArchKey(kb.LEFT),
+          input_player1_right: codeToRetroArchKey(kb.RIGHT),
+          // 6-button Capcom arcade layout in FBNeo libretro (LP=Y, MP=X, HP=L, LK=B, MK=A, HK=R)
+          input_player1_y: codeToRetroArchKey(kb.LP),
+          input_player1_x: codeToRetroArchKey(kb.MP),
+          input_player1_l: codeToRetroArchKey(kb.HP),
+          input_player1_b: codeToRetroArchKey(kb.LK),
+          input_player1_a: codeToRetroArchKey(kb.MK),
+          input_player1_r: codeToRetroArchKey(kb.HK),
+          input_player1_start: codeToRetroArchKey(kb.START),
+          input_player1_select: codeToRetroArchKey(kb.COIN),
+        }
+      : {};
+    const inputBindings: Record<string, string | boolean> = {
+      ...(options.virtualP1Inputs ? p1VirtualBindings : p1DirectBindings),
+      // Dedicated non-colliding keys for Player 2 remote WebRTC input injection
+      // (Use pageup/pagedown/home/end — Nostalgist maps keypad* to Digit* instead of Numpad*)
+      input_player2_up: 'pageup',
+      input_player2_down: 'pagedown',
+      input_player2_left: 'home',
+      input_player2_right: 'end',
+      input_player2_y: 'f2',
+      input_player2_x: 'f3',
+      input_player2_l: 'f4',
+      input_player2_b: 'f5',
+      input_player2_a: 'f6',
+      input_player2_r: 'f7',
+      input_player2_start: 'f8',
+      input_player2_select: 'f9',
+      // Disable default RetroArch hotkeys on normal letter keys so WASD/UIOP/JKL never trigger rewind/pause/screenshot
+      input_toggle_fast_forward: 'nul',
+      input_hold_fast_forward: 'nul',
+      input_pause_toggle: 'nul',
+      input_reset: 'nul',
+      input_exit_emulator: 'nul',
+      input_menu_toggle: 'f1',
+    };
+
+    this.activeCore = options.core;
+    let fatalQuitError: string | null = null;
+    try {
+      this.instance = await Nostalgist.launch({
+        element: options.canvas,
+        core: options.core,
+        rom: { fileName: options.romFileName, fileContent: options.romBlob },
+        bios: options.biosFiles?.map((b) => ({ fileName: b.fileName, fileContent: b.blob })),
+        retroarchConfig: {
+          rewind_enable: false,
+          video_smooth: false,
+          video_vsync: true,
+          stdin_cmd_enable: true,
+          // CRITICAL: prevent Opera GX / Chrome suspended AudioContext from blocking RetroArch main loop!
+          audio_sync: false,
+          audio_latency: 48,
+          log_verbosity: true,
+          frontend_log_level: 0,
+          libretro_log_level: 0,
+          ...inputBindings,
+        },
+        emscriptenModule: {
+          onAbort(what: unknown) {
+            fatalQuitError = `WASM ABORT: ${String(what)}`;
+            emit('error', 'emscripten', fatalQuitError);
+            progress(100, fatalQuitError, true, true);
+          },
+          quit(status: number, toThrow: unknown) {
+            const detail =
+              toThrow instanceof Error
+                ? `${toThrow.name}: ${toThrow.message}\n${toThrow.stack ?? ''}`
+                : toThrow
+                  ? String(toThrow)
+                  : 'sem exceção';
+            if (status !== 0) {
+              fatalQuitError = `RetroArch quit(status=${status}): ${toThrow instanceof Error ? toThrow.message : detail}`;
+              progress(100, fatalQuitError, true, true);
+            }
+            emit(status === 0 ? 'info' : 'error', 'emscripten', `RetroArch quit(status=${status}): ${detail}`);
+          },
+        } as Record<string, unknown>,
+        style: {
+          width: '100%',
+          height: '100%',
+        },
+        beforeLaunch(nostalgist) {
+          progress(72, 'Core WASM carregado — montando ROM no FS virtual...');
+          // Fix AdBlock/Eyeo infinite recursion with Nostalgist's recordGlobalDOMEventListeners:
+          // AdBlock installs a getter on EventTarget.prototype.addEventListener that recurses if called
+          // after overwriting window/document.addEventListener. Binding originalAdd once eliminates it!
+          try {
+            const emu = nostalgist.getEmulator() as unknown as {
+              recordGlobalDOMEventListeners?: () => void;
+              globalDOMEventListeners?: Map<EventTarget, Record<string, EventListenerOrEventListenerObject>>;
+            };
+            if (emu && typeof emu.recordGlobalDOMEventListeners === 'function') {
+              emu.recordGlobalDOMEventListeners = () => {
+                for (const eventTarget of [globalThis, document] as EventTarget[]) {
+                  const originalAdd = eventTarget.addEventListener.bind(eventTarget);
+                  (eventTarget as unknown as { addEventListener: EventTarget['addEventListener'] }).addEventListener = (
+                    ...args: Parameters<EventTarget['addEventListener']>
+                  ) => {
+                    const [type, listener] = args;
+                    if (emu.globalDOMEventListeners && listener) {
+                      const value = emu.globalDOMEventListeners.get(eventTarget) || {};
+                      value[type] = listener;
+                      emu.globalDOMEventListeners.set(eventTarget, value);
+                    }
+                    return originalAdd(...args);
+                  };
+                }
+              };
+            }
+          } catch {
+            // fallback to default if internal structure changes
+          }
+          try {
+            const mod = nostalgist.getEmscriptenModule();
+            const contentFiles = mod.FS?.readdir?.('/home/web_user/retroarch/userdata/content') ?? [];
+            emit(
+              'info',
+              'fs',
+              `FS virtual pronto (${((performance.now() - t0) / 1000).toFixed(1)}s). Conteúdo: [${contentFiles.filter((f: string) => f !== '.' && f !== '..').join(', ')}]`
+            );
+          } catch (err) {
+            emit('warn', 'fs', `Não foi possível listar FS virtual: ${String(err)}`);
+          }
+          progress(85, 'Executando RetroArch callMain() e iniciando placa arcade...');
+        },
+        onLaunch() {
+          emit(
+            'info',
+            'engine',
+            `RetroArch onLaunch concluído em ${((performance.now() - t0) / 1000).toFixed(1)}s.`
+          );
+          progress(95, 'Placa iniciada — aguardando primeiros frames de vídeo (CPS3 leva ~5–10s)...');
+        },
+        onLog({ level, message, source }) {
+          const isBenignProbe = /No romset found at|Skipping SRAM|Cannot push NULL/i.test(message);
+          const mapped: EmulatorLogEntry['level'] =
+            !isBenignProbe && (level === 'error' || /romset is unknown|missing|failed|invalid|abort/i.test(message))
+              ? 'error'
+              : level === 'warn' || /warn/i.test(message)
+                ? 'warn'
+                : 'info';
+          emit(mapped, source || options.core, message);
+        },
+      });
+    } catch (err) {
+      options.canvas.removeEventListener('webglcontextlost', onContextLost);
+      progress(100, 'Falha ao iniciar o core WASM', true, true);
+      throw err;
+    }
+
+    if (fatalQuitError) {
+      progress(100, fatalQuitError, true, true);
+      throw new Error(fatalQuitError);
+    }
+
+    emit('info', 'engine', `Core "${options.core}" ativo (${((performance.now() - t0) / 1000).toFixed(1)}s).`);
+    progress(100, `Core "${options.core}" ativo — clique na tela para foco/áudio`, true, false);
+    this.isPaused = false;
+  }
+
+  /**
+   * Injects Player 1 16-bit input bitmask transitions (used in deterministic Lockstep P2P mode).
+   */
+  public setPlayer1InputMask(nextMask: number): void {
+    if (!this.instance || nextMask === this.lastP1Mask) return;
+    const { pressed, released } = diffInputMaskTransitions(this.lastP1Mask, nextMask);
+    this.lastP1Mask = nextMask;
+    for (const button of pressed) {
+      try {
+        this.instance.pressDown({ button, player: 1 });
+      } catch {
+        // ignore
+      }
+    }
+    for (const button of released) {
+      try {
+        this.instance.pressUp({ button, player: 1 });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Injects remote Player 2 16-bit input bitmask transitions directly into FBNeo / RetroArch.
+   */
+  public setPlayer2InputMask(nextMask: number): void {
+    if (!this.instance || nextMask === this.lastP2Mask) return;
+    const { pressed, released } = diffInputMaskTransitions(this.lastP2Mask, nextMask);
+    this.lastP2Mask = nextMask;
+    for (const button of pressed) {
+      try {
+        this.instance.pressDown({ button, player: 2 });
+      } catch {
+        // ignore if core not accepting input yet
+      }
+    }
+    for (const button of released) {
+      try {
+        this.instance.pressUp({ button, player: 2 });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Stops Emscripten's automatic rAF main loop so our Lockstep P2P engine can drive frames
+   * deterministically one-by-one via stepOneFrame().
+   */
+  public enterLockstepMode(): boolean {
+    if (!this.instance) return false;
+    try {
+      const ems = this.instance.getEmscripten() as unknown as {
+        Browser?: { mainLoop?: { func?: () => void } };
+        Module?: { pauseMainLoop?: () => void };
+      };
+      if (typeof ems?.Browser?.mainLoop?.func !== 'function') return false;
+      ems.Module?.pauseMainLoop?.();
+      this.lockstepActive = true;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Advances the RetroArch/FBNeo Emscripten main loop by exactly 1 frame.
+   */
+  public stepOneFrame(): boolean {
+    if (!this.instance) return false;
+    try {
+      const ems = this.instance.getEmscripten() as unknown as {
+        Browser?: { mainLoop?: { func?: () => void } };
+      };
+      const fn = ems?.Browser?.mainLoop?.func;
+      if (typeof fn !== 'function') return false;
+      fn();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  public isRunning(): boolean {
+    return this.instance !== null;
+  }
+
+  public getCoreName(): string | null {
+    return this.activeCore;
+  }
+
+  /**
+   * Captures a live MediaStream of the emulator's WebAudio output (OpenAL / RetroArch)
+   * so Host-Stream P2P can stream both video AND game audio to P2 and spectators.
+   */
+  public getAudioStream(): MediaStream | null {
+    if (!this.instance) return null;
+    try {
+      const ems = this.instance.getEmscripten() as unknown as Record<string, unknown>;
+      const mod = this.instance.getEmscriptenModule() as unknown as Record<string, unknown>;
+      for (const root of [ems, mod]) {
+        if (!root) continue;
+        const al = root.AL as {
+          currentCtx?: { audioCtx?: AudioContext; gain?: AudioNode };
+        } | undefined;
+        if (al?.currentCtx?.audioCtx && al.currentCtx.gain) {
+          const dest = al.currentCtx.audioCtx.createMediaStreamDestination();
+          al.currentCtx.gain.connect(dest);
+          return dest.stream;
+        }
+      }
+    } catch {
+      // ignore if audio driver doesn't expose a gain node
+    }
+    return null;
+  }
+
+  /**
+   * Mutes or unmutes the RetroArch/FBNeo WASM emulator audio directly via OpenAL gain / AudioContext.
+   */
+  public setMuted(muted: boolean): void {
+    this.isMuted = muted;
+    if (!this.instance) return;
+    let handledByGain = false;
+    try {
+      const ems = this.instance.getEmscripten() as unknown as Record<string, unknown>;
+      const mod = this.instance.getEmscriptenModule() as unknown as Record<string, unknown>;
+      for (const root of [ems, mod]) {
+        if (!root) continue;
+        const al = root.AL as {
+          currentCtx?: { gain?: GainNode };
+          contexts?: Record<string, { gain?: GainNode }>;
+        } | undefined;
+        if (al?.currentCtx?.gain?.gain) {
+          al.currentCtx.gain.gain.value = muted ? 0 : 1;
+          handledByGain = true;
+        }
+        if (al?.contexts) {
+          for (const ctx of Object.values(al.contexts)) {
+            if (ctx?.gain?.gain) {
+              ctx.gain.gain.value = muted ? 0 : 1;
+              handledByGain = true;
+            }
+          }
+        }
+      }
+    } catch {
+      // fallback to AudioContext suspend/resume below
+    }
+    if (!handledByGain) {
+      for (const ctx of this.getEmscriptenAudioContexts()) {
+        if (muted && ctx.state === 'running') {
+          void ctx.suspend().catch(() => {});
+        } else if (!muted && !this.isPaused && ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+      }
+    }
+  }
+
+  private getEmscriptenAudioContexts(): AudioContext[] {
+    if (!this.instance) return [];
+    const found = new Set<AudioContext>();
+    try {
+      const ems = this.instance.getEmscripten() as unknown as Record<string, unknown>;
+      const mod = this.instance.getEmscriptenModule() as unknown as Record<string, unknown>;
+      for (const root of [ems, mod]) {
+        if (!root) continue;
+        const al = root.AL as { currentCtx?: { audioCtx?: AudioContext }; contexts?: Record<string, { audioCtx?: AudioContext }> } | undefined;
+        if (al?.currentCtx?.audioCtx) found.add(al.currentCtx.audioCtx);
+        if (al?.contexts) {
+          for (const ctx of Object.values(al.contexts)) {
+            if (ctx?.audioCtx) found.add(ctx.audioCtx);
+          }
+        }
+        const sdl2 = root.SDL2 as { audioContext?: AudioContext } | undefined;
+        if (sdl2?.audioContext) found.add(sdl2.audioContext);
+        const ra = root.RA as { context?: AudioContext } | undefined;
+        if (ra?.context) found.add(ra.context);
+      }
+    } catch {
+      // ignore
+    }
+    return Array.from(found);
+  }
+
+  public pause(): void {
+    if (!this.instance || this.isPaused) return;
+    this.isPaused = true;
+    // Use RetroArch's native PAUSE_TOGGLE (via Nostalgist) — NEVER call Emscripten's
+    // Browser.mainLoop.pause()/pauseMainLoop(), which permanently kills WebGL rAF on resume!
+    if (!this.lockstepActive) {
+      try {
+        this.instance.pause();
+      } catch {
+        // ignore
+      }
+    }
+    for (const ctx of this.getEmscriptenAudioContexts()) {
+      if (ctx.state === 'running') {
+        void ctx.suspend().catch(() => {});
+      }
+    }
+  }
+
+  public resume(): void {
+    if (!this.instance || !this.isPaused) return;
+    this.isPaused = false;
+    if (!this.isMuted) {
+      for (const ctx of this.getEmscriptenAudioContexts()) {
+        if (ctx.state === 'suspended') {
+          void ctx.resume().catch(() => {});
+        }
+      }
+    }
+    if (!this.lockstepActive) {
+      try {
+        this.instance.resume();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public restart(): void {
+    this.instance?.restart();
+  }
+
+  public async saveState(): Promise<Uint8Array> {
+    if (!this.instance) throw new Error('WASM core is not running');
+    const { state } = await this.instance.saveState();
+    const buf = await state.arrayBuffer();
+    return new Uint8Array(buf);
+  }
+
+  public async loadState(bytes: Uint8Array): Promise<void> {
+    if (!this.instance) throw new Error('WASM core is not running');
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    await this.instance.loadState(new Blob([copy.buffer]));
+  }
+
+  public async destroy(): Promise<void> {
+    if (this.instance) {
+      try {
+        this.instance.exit({ removeCanvas: false });
+      } catch {
+        // ignore cleanup error
+      }
+      this.instance = null;
+      this.activeCore = null;
+      this.isPaused = false;
+      this.lockstepActive = false;
+      this.lastP1Mask = 0;
+      this.lastP2Mask = 0;
+    }
+  }
+}

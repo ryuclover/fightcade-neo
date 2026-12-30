@@ -1,0 +1,28 @@
+# Dependencies & Build
+node_modules/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Environment & Deployment
+.env
+.env.*
+!.env.example
+.vercel/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+
+# Never commit copyrighted ROMs or save states
+*.zip
+*.7z
+*.rar
+*.rom
+*.bin
+*.iso
+*.chd
+*.sav
+*.state

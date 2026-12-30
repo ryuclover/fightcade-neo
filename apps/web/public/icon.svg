@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <rect width="128" height="128" rx="28" fill="#0b0d12"/>
+  <g transform="translate(0, 2)">
+    <!-- Isometric extruded diamond arcade base (3D front walls) -->
+    <path d="M22 72 L64 96 L106 72 L106 88 L64 112 L22 88 Z" fill="#e11d48"/>
+    <!-- Subtle inner shading on right 3D face -->
+    <path d="M64 96 L106 72 L106 88 L64 112 Z" fill="#be123c" opacity="0.45"/>
+    <!-- Top rim of isometric diamond base (hollow center) -->
+    <path d="M22 72 L64 48 L106 72 L64 96 Z" fill="none" stroke="#e11d48" stroke-width="9" stroke-linejoin="round"/>
+    <!-- Dark recessed pit inside base -->
+    <path d="M34 72 L64 55 L94 72 L64 89 Z" fill="#0b0d12"/>
+    <!-- Joystick shaft -->
+    <rect x="57" y="42" width="14" height="32" rx="7" fill="#e11d48"/>
+    <!-- Ball top -->
+    <circle cx="64" cy="34" r="19" fill="#e11d48"/>
+    <!-- Specular crescent highlight cutout (matching reference) -->
+    <path d="M52 29 C52 23, 57 19, 63 19" stroke="#0b0d12" stroke-width="4.5" stroke-linecap="round"/>
+    <circle cx="52" cy="34" r="2.2" fill="#0b0d12"/>
+  </g>
+</svg>
