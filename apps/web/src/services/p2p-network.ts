@@ -976,6 +976,8 @@ export class P2PRoomSession {
           if (cmd.romHash !== undefined) m.romHash = (cmd.romHash as string | null) ?? null;
           broadcastState();
         }
+      } else if (action === 'swap_sides') {
+        this.swapSides();
       }
     });
 
@@ -1034,8 +1036,12 @@ export class P2PRoomSession {
   public setRole(memberId: string, role: RoomMember['role']): void {
     if (this.isHost && this.state) {
       this.applyRoleChange(memberId, role);
+      this.state = {
+        ...this.state,
+        members: this.state.members.map((m) => ({ ...m })),
+      };
       void this.stateAction?.send(this.state).catch(() => {});
-      this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+      this.onStateChange?.(this.state);
     } else {
       void this.cmdAction?.send({ action: 'set_role', memberId, role }).catch(() => {});
     }
@@ -1052,10 +1058,14 @@ export class P2PRoomSession {
     if (this.isHost && this.state) {
       const m = this.state.members.find((x) => x.id === memberId);
       if (m) {
-        m.ready = ready;
-        m.romHash = romHash;
+        this.state = {
+          ...this.state,
+          members: this.state.members.map((x) =>
+            x.id === memberId ? { ...x, ready, romHash } : { ...x }
+          ),
+        };
         void this.stateAction?.send(this.state).catch(() => {});
-        this.onStateChange?.({ ...this.state, members: [...this.state.members] });
+        this.onStateChange?.(this.state);
       }
     } else {
       void this.cmdAction?.send({ action: 'set_ready', memberId, ready, romHash }).catch(() => {});
@@ -1078,14 +1088,18 @@ export class P2PRoomSession {
   }
 
   public swapSides(): void {
-    if (!this.isHost || !this.state) return;
-    const p1 = this.state.members.find((m) => m.role === 'p1');
-    const p2 = this.state.members.find((m) => m.role === 'p2');
-    if (p1) p1.role = 'p2';
-    if (p2) p2.role = 'p1';
+    if (!this.state) return;
+    if (!this.isHost) {
+      void this.cmdAction?.send({ action: 'swap_sides' }).catch(() => {});
+      return;
+    }
     this.state = {
       ...this.state,
-      members: [...this.state.members],
+      members: this.state.members.map((m) => {
+        if (m.role === 'p1') return { ...m, role: 'p2' as const };
+        if (m.role === 'p2') return { ...m, role: 'p1' as const };
+        return { ...m };
+      }),
       score: { p1: this.state.score.p2, p2: this.state.score.p1 },
     };
     void this.stateAction?.send(this.state).catch(() => {});

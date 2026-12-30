@@ -3,6 +3,7 @@ import type { ChatMessage, GameCatalogEntry, RoomState } from '@fightcade-neo/sh
 import {
   ArrowLeft,
   ArrowLeftRight,
+  Check,
   CheckCircle2,
   Copy,
   Crown,
@@ -11,6 +12,7 @@ import {
   MicOff,
   Network,
   Play,
+  Plus,
   RotateCcw,
   Send,
   User,
@@ -90,12 +92,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const isHostStream = room.transportMode !== 'rollback';
   const isLocalHost = room.hostId === selfId;
   const isRankedRoom = room.code.startsWith('RK');
-  const hostQuery = p1?.nickname ? `&host=${encodeURIComponent(p1.nickname)}` : '';
+  const hostMember = p1 ?? p2;
+  const hostQuery = hostMember?.nickname ? `&host=${encodeURIComponent(hostMember.nickname)}` : '';
   const inviteUrl = `${window.location.origin}/r/${room.code}?game=${room.gameId}${hostQuery}`;
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [chat.length, p2?.id]);
+  }, [chat.length, p1?.id, p2?.id]);
 
   const copyLink = async () => {
     try {
@@ -119,19 +122,68 @@ export const RoomView: React.FC<RoomViewProps> = ({
       ? `${room.format.toUpperCase()} · KING OF THE HILL`
       : `${room.format.toUpperCase()} · ${game.shortTitle.toUpperCase()}`;
 
-  const handleSwapOrRole = () => {
-    if (isLocalHost && onSwapSides && p1 && p2) {
+  const handleSwapSides = () => {
+    if (onSwapSides) {
       onSwapSides();
       return;
     }
-    if (me?.role === 'p1' && !p2) {
-      onSetRole('p2');
-    } else if (me?.role === 'p2' && !p1) {
-      onSetRole('p1');
-    } else if (me?.role === 'spectator') {
-      if (!p2) onSetRole('p2');
-      else if (!p1) onSetRole('p1');
-    }
+    if (me?.role === 'p1') onSetRole('p2');
+    else if (me?.role === 'p2') onSetRole('p1');
+  };
+
+  const renderEmptySeat = (seat: 'p1' | 'p2') => {
+    const label = seat === 'p1' ? 'P1' : 'P2';
+    const isSpectator = me?.role === 'spectator';
+    return (
+      <div className="room-stage-empty-card">
+        <div className="room-stage-empty-icon">
+          <User size={28} />
+        </div>
+        <strong style={{ fontSize: 17, color: '#e2e8f0' }}>Assento {label} Aberto</strong>
+        <button className="room-stage-invite-btn" onClick={() => void copyLink()}>
+          {copied ? <Check size={15} /> : <Copy size={15} />}
+          {copied ? 'Link Copiado!' : 'Copiar Link de Convite'}
+        </button>
+        <button
+          type="button"
+          className="room-stage-ctrl-btn"
+          style={{ padding: '6px 14px', fontSize: 12 }}
+          onClick={() => onSetRole(seat)}
+        >
+          {isSpectator ? `Entrar como ${label}` : `Mudar para ${label}`}
+        </button>
+      </div>
+    );
+  };
+
+  const renderPlayerCard = (seat: 'p1' | 'p2', member: NonNullable<typeof p1>) => {
+    const isMe = member.id === selfId;
+    return (
+      <div className={`room-stage-player-card ${seat === 'p2' ? 'p2' : ''}`}>
+        <img
+          src={getAvatarSrc(member.id, selfId, selfAvatarSrc, playerMetaById)}
+          alt={member.nickname}
+          className="room-stage-avatar"
+        />
+        <strong style={{ fontSize: 20, color: '#ffffff', lineHeight: 1.2 }}>
+          {member.nickname}
+        </strong>
+        <span style={{ fontSize: 12.5, color: '#8c96ad', marginTop: 4, marginBottom: 14 }}>
+          {getRankLabel(member.id)} · {isMe ? 'Local' : `${member.pingMs || 18} ms`}
+        </span>
+        <button
+          type="button"
+          className={`room-stage-ready-pill ${member.ready ? 'is-ready' : ''} ${isMe ? 'clickable' : ''}`}
+          onClick={() => {
+            if (isMe) onToggleReady(!member.ready);
+          }}
+          title={isMe ? 'Clique para alternar seu status de pronto' : undefined}
+        >
+          <CheckCircle2 size={13} />
+          {member.ready ? 'PRONTO' : isMe ? 'MARCAR PRONTO' : 'AGUARDANDO'}
+        </button>
+      </div>
+    );
   };
 
   return (
@@ -156,16 +208,25 @@ export const RoomView: React.FC<RoomViewProps> = ({
           </span>
         </div>
 
-        <button
-          className="room-stage-live-pill"
-          onClick={() => void copyLink()}
-          title="Clique para copiar o link de convite da sala"
-        >
-          <span className="room-stage-live-dot" />
-          <span>
-            {copied ? 'LINK COPIADO!' : `AO VIVO · SALA #${room.code}`}
-          </span>
-        </button>
+        <div className="row" style={{ gap: 8 }}>
+          <button
+            className="room-stage-ctrl-btn"
+            style={{ padding: '7px 12px', fontSize: 12 }}
+            onClick={() => void copyLink()}
+            title="Copiar link de convite com preview para Discord/WhatsApp"
+          >
+            {copied ? <Check size={13} color="#4ade80" /> : <Copy size={13} />}
+            {copied ? 'Copiado!' : 'Convidar'}
+          </button>
+          <button
+            className="room-stage-live-pill"
+            onClick={() => void copyLink()}
+            title="Clique para copiar o link da sala"
+          >
+            <span className="room-stage-live-dot" />
+            <span>AO VIVO · SALA #{room.code}</span>
+          </button>
+        </div>
       </div>
 
       {/* 2. Center Tournament Stage */}
@@ -192,15 +253,37 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   {p1 ? p1.nickname : 'Aguardando P1'}
                 </span>
               </div>
-              <button
-                type="button"
-                className={`room-stage-score-box ${isLocalHost && onUpdateScore ? 'clickable' : ''}`}
-                disabled={!isLocalHost || !onUpdateScore}
-                title={isLocalHost ? 'Clique para adicionar +1 ponto ao P1' : 'Placar P1'}
-                onClick={() => onUpdateScore?.(1, 0, false)}
-              >
-                {room.score.p1}
-              </button>
+              <div className="col" style={{ alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className={`room-stage-score-box ${isLocalHost && onUpdateScore ? 'clickable' : ''}`}
+                  disabled={!isLocalHost || !onUpdateScore}
+                  title={isLocalHost ? 'Clique para adicionar +1 ponto ao P1' : 'Placar P1'}
+                  onClick={() => onUpdateScore?.(1, 0, false)}
+                >
+                  {room.score.p1}
+                </button>
+                {isLocalHost && onUpdateScore && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateScore(1, 0, false)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#64748b',
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      padding: 0,
+                    }}
+                  >
+                    <Plus size={10} />1
+                  </button>
+                )}
+              </div>
             </div>
 
             {/* Center Format Shield */}
@@ -213,15 +296,37 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
             {/* P2 Side */}
             <div className="room-stage-side-right">
-              <button
-                type="button"
-                className={`room-stage-score-box p2 ${isLocalHost && onUpdateScore ? 'clickable' : ''}`}
-                disabled={!isLocalHost || !onUpdateScore}
-                title={isLocalHost ? 'Clique para adicionar +1 ponto ao P2' : 'Placar P2'}
-                onClick={() => onUpdateScore?.(0, 1, false)}
-              >
-                {room.score.p2}
-              </button>
+              <div className="col" style={{ alignItems: 'center', gap: 4 }}>
+                <button
+                  type="button"
+                  className={`room-stage-score-box p2 ${isLocalHost && onUpdateScore ? 'clickable' : ''}`}
+                  disabled={!isLocalHost || !onUpdateScore}
+                  title={isLocalHost ? 'Clique para adicionar +1 ponto ao P2' : 'Placar P2'}
+                  onClick={() => onUpdateScore?.(0, 1, false)}
+                >
+                  {room.score.p2}
+                </button>
+                {isLocalHost && onUpdateScore && (
+                  <button
+                    type="button"
+                    onClick={() => onUpdateScore(0, 1, false)}
+                    style={{
+                      background: 'transparent',
+                      border: 'none',
+                      color: '#64748b',
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 2,
+                      padding: 0,
+                    }}
+                  >
+                    <Plus size={10} />1
+                  </button>
+                )}
+              </div>
               <div className="row" style={{ gap: 8 }}>
                 <span
                   style={{
@@ -241,99 +346,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
         {/* P1 & P2 Player Cards */}
         <div className="room-stage-cards">
-          {/* P1 Card */}
-          {p1 ? (
-            <div className="room-stage-player-card">
-              <img
-                src={getAvatarSrc(p1.id, selfId, selfAvatarSrc, playerMetaById)}
-                alt={p1.nickname}
-                className="room-stage-avatar"
-              />
-              <strong style={{ fontSize: 20, color: '#ffffff', lineHeight: 1.2 }}>
-                {p1.nickname}
-              </strong>
-              <span style={{ fontSize: 12.5, color: '#8c96ad', marginTop: 4, marginBottom: 14 }}>
-                {getRankLabel(p1.id)} · {p1.id === selfId ? 'Local' : `${p1.pingMs || 18} ms`}
-              </span>
-              <button
-                type="button"
-                className={`room-stage-ready-pill ${p1.ready ? 'is-ready' : ''} ${p1.id === selfId ? 'clickable' : ''}`}
-                onClick={() => {
-                  if (p1.id === selfId) onToggleReady(!p1.ready);
-                }}
-                title={p1.id === selfId ? 'Clique para alternar seu status de pronto' : undefined}
-              >
-                <CheckCircle2 size={13} />
-                {p1.ready ? 'PRONTO' : p1.id === selfId ? 'MARCAR PRONTO' : 'AGUARDANDO'}
-              </button>
-            </div>
-          ) : (
-            <div className="room-stage-empty-card">
-              <div className="room-stage-empty-icon">
-                <User size={28} />
-              </div>
-              <strong style={{ fontSize: 17, color: '#e2e8f0' }}>Assento P1 Aberto</strong>
-              <button className="room-stage-invite-btn" onClick={() => onSetRole('p1')}>
-                Assumir Assento P1
-              </button>
-            </div>
-          )}
-
-          {/* P2 Card */}
-          {p2 ? (
-            <div className="room-stage-player-card p2">
-              <img
-                src={getAvatarSrc(p2.id, selfId, selfAvatarSrc, playerMetaById)}
-                alt={p2.nickname}
-                className="room-stage-avatar"
-              />
-              <strong style={{ fontSize: 20, color: '#ffffff', lineHeight: 1.2 }}>
-                {p2.nickname}
-              </strong>
-              <span style={{ fontSize: 12.5, color: '#8c96ad', marginTop: 4, marginBottom: 14 }}>
-                {getRankLabel(p2.id)} · {p2.id === selfId ? 'Local' : `${p2.pingMs || 22} ms`}
-              </span>
-              <button
-                type="button"
-                className={`room-stage-ready-pill ${p2.ready ? 'is-ready' : ''} ${p2.id === selfId ? 'clickable' : ''}`}
-                onClick={() => {
-                  if (p2.id === selfId) onToggleReady(!p2.ready);
-                }}
-                title={p2.id === selfId ? 'Clique para alternar seu status de pronto' : undefined}
-              >
-                <CheckCircle2 size={13} />
-                {p2.ready ? 'PRONTO' : p2.id === selfId ? 'MARCAR PRONTO' : 'AGUARDANDO'}
-              </button>
-            </div>
-          ) : (
-            <div className="room-stage-empty-card">
-              <div className="room-stage-empty-icon">
-                <User size={28} />
-              </div>
-              <strong style={{ fontSize: 17, color: '#e2e8f0' }}>Assento P2 Aberto</strong>
-              {me?.role === 'spectator' ? (
-                <div className="row" style={{ gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                  <button className="room-stage-invite-btn" onClick={() => onSetRole('p2')}>
-                    Entrar como P2
-                  </button>
-                  <button className="room-stage-ctrl-btn" onClick={() => void copyLink()}>
-                    <Copy size={14} /> {copied ? 'Copiado!' : 'Link'}
-                  </button>
-                </div>
-              ) : (
-                <button className="room-stage-invite-btn" onClick={() => void copyLink()}>
-                  <Copy size={15} />
-                  {copied ? 'Link Copiado!' : 'Copiar Link de Convite'}
-                </button>
-              )}
-            </div>
-          )}
+          {p1 ? renderPlayerCard('p1', p1) : renderEmptySeat('p1')}
+          {p2 ? renderPlayerCard('p2', p2) : renderEmptySeat('p2')}
         </div>
 
-        {/* Start Match CTA when both P1 & P2 are seated */}
-        {p1 && p2 && (
-          <div className="row" style={{ gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-            {isLocalHost ? (
+        {/* Primary Match Action Strip (Always clear whether waiting or ready to start) */}
+        <div className="row" style={{ gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
+          {p1 && p2 ? (
+            isLocalHost ? (
               <button
                 className="room-stage-invite-btn"
                 style={{ padding: '12px 30px', fontSize: 14.5 }}
@@ -352,11 +372,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
                   background: 'rgba(56, 189, 248, 0.08)',
                 }}
               >
-                Aguardando {p1.nickname} iniciar a partida...
+                Aguardando {hostMember?.nickname ?? 'Host'} iniciar a partida...
               </span>
-            )}
-          </div>
-        )}
+            )
+          ) : (
+            <span style={{ fontSize: 12.5, color: '#8c96ad' }}>
+              Envie o link de convite para um amigo entrar na sala —{' '}
+              <strong style={{ color: '#cbd5e1' }}>
+                {isHostStream
+                  ? 'Host-Stream P2P (entra instantâneo sem ROM)'
+                  : 'Netplay P2P (Zero-Lag com ROM temporária na RAM)'}
+              </strong>
+            </span>
+          )}
+        </div>
 
         {/* Ranked ELO Confirmation (only in Ranked rooms with both players) */}
         {isRankedRoom && isLocalHost && p1 && p2 && onReportRankedWinner && (
@@ -395,11 +424,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
         <div className="room-stage-controls">
           <button
             className={`room-stage-ctrl-btn ${!isHostStream ? 'active' : ''}`}
+            disabled={!isLocalHost}
             onClick={() => onSetTransport(isHostStream ? 'rollback' : 'host-stream')}
             title={
-              isHostStream
-                ? 'Modo atual: Host-Stream P2P (entra instantâneo). Clique para alternar para Netplay P2P (Zero-Lag com ROM temporária na RAM).'
-                : 'Modo atual: Netplay P2P (Zero-Lag). Clique para alternar para Host-Stream P2P.'
+              isLocalHost
+                ? isHostStream
+                  ? 'Modo atual: Host-Stream P2P (entra instantâneo). Clique para alternar para Netplay P2P (Zero-Lag).'
+                  : 'Modo atual: Netplay P2P (Zero-Lag com ROM em RAM). Clique para alternar para Host-Stream P2P.'
+                : 'Apenas o host pode alternar o modo de transporte'
             }
           >
             <Network size={14} color="#38bdf8" />
@@ -416,11 +448,20 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
           <button
             className="room-stage-ctrl-btn"
-            onClick={handleSwapOrRole}
+            onClick={handleSwapSides}
             title="Trocar lados (P1 ↔ P2)"
           >
             <ArrowLeftRight size={14} color="#94a3b8" />
             Trocar Lados
+          </button>
+
+          <button
+            className={`room-stage-ctrl-btn ${me?.role === 'spectator' ? 'active' : ''}`}
+            onClick={() => onSetRole(me?.role === 'spectator' ? (!p1 ? 'p1' : !p2 ? 'p2' : 'spectator') : 'spectator')}
+            title="Alternar entre jogador e espectador"
+          >
+            <Eye size={14} color="#94a3b8" />
+            {me?.role === 'spectator' ? 'Assistindo' : 'Espectador'}
           </button>
 
           <button
@@ -462,22 +503,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 />
               ))}
               {spectators.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => me?.role !== 'spectator' && onSetRole('spectator')}
-                  title={me?.role !== 'spectator' ? 'Ir para a arquibancada (Espectador)' : 'Você está assistindo'}
-                  style={{
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px dashed rgba(148,163,184,0.25)',
-                    color: '#64748b',
-                    borderRadius: 999,
-                    padding: '2px 9px',
-                    fontSize: 11,
-                    cursor: me?.role !== 'spectator' ? 'pointer' : 'default',
-                  }}
-                >
-                  Assistir
-                </button>
+                <span style={{ fontSize: 11.5, color: '#475569' }}>Nenhum</span>
               )}
             </div>
             <span className="row" style={{ gap: 4, fontSize: 12, color: '#64748b' }} title="Total de pessoas na sala">
@@ -489,9 +515,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
         {/* Chat Feed */}
         <div className="room-stage-chat-feed">
           <div style={{ color: '#64748b' }}>
-            Sistema: Sala criada por <strong style={{ color: '#e2e8f0' }}>{p1?.nickname ?? 'Host'}</strong>.
+            Sistema: Sala criada por <strong style={{ color: '#e2e8f0' }}>{hostMember?.nickname ?? 'Host'}</strong>.
           </div>
-          {!p2 && chat.length === 0 && (
+          {(!p1 || !p2) && chat.length === 0 && (
             <div style={{ color: '#64748b' }}>Sistema: Aguardando oponente...</div>
           )}
           {chat.map((m) => (
