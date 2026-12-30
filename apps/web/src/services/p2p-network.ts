@@ -742,6 +742,8 @@ export class P2PRoomSession {
   private room: Room | null = null;
   private state: RoomState | null = null;
   private isHost = false;
+  private selfMemberId = '';
+  private hostMigrateTimer: number | null = null;
   private publishedStream: MediaStream | null = null;
   private latestRemoteStream: MediaStream | null = null;
   private streamQuality: StreamQualityPreset = 'low-latency';
@@ -788,6 +790,7 @@ export class P2PRoomSession {
     this.close();
     const code = opts.code.toUpperCase();
     this.isHost = opts.isHost;
+    this.selfMemberId = opts.member.id;
 
     const room = joinRoom({ appId: APP_ID, rtcConfig: RTC_CONFIG }, `room:${code}`);
     this.room = room;
@@ -855,6 +858,12 @@ export class P2PRoomSession {
         createdAt: Date.now(),
       };
       this.onStateChange?.(this.state);
+
+      // If no host responds within 3s (e.g. original host left), promote self to host
+      this.hostMigrateTimer = window.setTimeout(() => {
+        this.hostMigrateTimer = null;
+        this.ensureHostIfAlone();
+      }, 3000);
     }
 
     const broadcastState = () => {
@@ -865,6 +874,16 @@ export class P2PRoomSession {
 
     stateAction.onMessage((incoming) => {
       if (!this.isHost) {
+        this.state = incoming;
+        this.onStateChange?.(incoming);
+      } else if (
+        this.state &&
+        incoming.hostId &&
+        incoming.hostId !== this.selfMemberId &&
+        incoming.members.length > this.state.members.length
+      ) {
+        // Yield host if an existing room with more players responds
+        this.isHost = false;
         this.state = incoming;
         this.onStateChange?.(incoming);
       }
@@ -1011,7 +1030,14 @@ export class P2PRoomSession {
         this.udpChannels.delete(peerId);
         this.onUdpChannelState?.(this.hasOpenUdpChannel());
       }
-      if (!this.isHost || !this.state) return;
+      if (!this.state) return;
+      if (!this.isHost) {
+        // Host Migration: if the host left and we are alone, take over as host
+        if (Object.keys(room.getPeers()).length === 0) {
+          this.ensureHostIfAlone();
+        }
+        return;
+      }
       const memberId = peerIdToMemberId.get(peerId);
       peerIdToMemberId.delete(peerId);
       if (memberId) {
@@ -1020,6 +1046,24 @@ export class P2PRoomSession {
         broadcastState();
       }
     });
+  }
+
+  private ensureHostIfAlone(): boolean {
+    if (this.isHost || !this.state || !this.room) return this.isHost;
+    const connectedPeers = Object.keys(this.room.getPeers()).length;
+    if (connectedPeers === 0 || !this.state.hostId) {
+      this.isHost = true;
+      const selfMember = this.state.members.find((m) => m.id === this.selfMemberId);
+      this.state = {
+        ...this.state,
+        hostId: this.selfMemberId,
+        members: selfMember ? [{ ...selfMember }] : this.state.members.map((m) => ({ ...m })),
+      };
+      void this.stateAction?.send(this.state).catch(() => {});
+      this.onStateChange?.(this.state);
+      return true;
+    }
+    return false;
   }
 
   private applyRoleChange(memberId: string, role: RoomMember['role']): void {
@@ -1034,6 +1078,7 @@ export class P2PRoomSession {
   }
 
   public setRole(memberId: string, role: RoomMember['role']): void {
+    this.ensureHostIfAlone();
     if (this.isHost && this.state) {
       this.applyRoleChange(memberId, role);
       this.state = {
@@ -1048,6 +1093,7 @@ export class P2PRoomSession {
   }
 
   public setTransport(transportMode: 'host-stream' | 'rollback'): void {
+    this.ensureHostIfAlone();
     if (!this.isHost || !this.state) return;
     this.state = { ...this.state, transportMode };
     void this.stateAction?.send(this.state).catch(() => {});
@@ -1055,6 +1101,7 @@ export class P2PRoomSession {
   }
 
   public setReady(memberId: string, ready: boolean, romHash: string | null): void {
+    this.ensureHostIfAlone();
     if (this.isHost && this.state) {
       const m = this.state.members.find((x) => x.id === memberId);
       if (m) {
@@ -1073,6 +1120,7 @@ export class P2PRoomSession {
   }
 
   public updateScore(p1Delta: number, p2Delta: number, reset = false): void {
+    this.ensureHostIfAlone();
     if (!this.isHost || !this.state) return;
     this.state = {
       ...this.state,
@@ -1088,6 +1136,7 @@ export class P2PRoomSession {
   }
 
   public swapSides(): void {
+    this.ensureHostIfAlone();
     if (!this.state) return;
     if (!this.isHost) {
       void this.cmdAction?.send({ action: 'swap_sides' }).catch(() => {});
@@ -1477,6 +1526,10 @@ export class P2PRoomSession {
   }
 
   public close(): void {
+    if (this.hostMigrateTimer !== null) {
+      window.clearTimeout(this.hostMigrateTimer);
+      this.hostMigrateTimer = null;
+    }
     if (this.publishedStream && this.room) {
       try {
         this.room.removeStream(this.publishedStream);
