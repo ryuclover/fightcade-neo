@@ -123,6 +123,69 @@ extern "C" {
 }
 
 // ============================================================================
+// libretro-common file_stream (rf*) bridge onto Emscripten MEMFS stdio (FILE*)
+// ============================================================================
+extern "C" {
+  void* rfopen(const char* path, const char* mode) {
+    return path ? std::fopen(path, mode ? mode : "rb") : nullptr;
+  }
+  int rfclose(void* stream) {
+    return stream ? std::fclose(static_cast<FILE*>(stream)) : 0;
+  }
+  int64_t rfread(void* buffer, size_t elem_size, size_t elem_count, void* stream) {
+    if (!stream || !buffer) return 0;
+    return static_cast<int64_t>(std::fread(buffer, elem_size, elem_count, static_cast<FILE*>(stream)));
+  }
+  int64_t rfwrite(const void* buffer, size_t elem_size, size_t elem_count, void* stream) {
+    if (!stream || !buffer) return 0;
+    return static_cast<int64_t>(std::fwrite(buffer, elem_size, elem_count, static_cast<FILE*>(stream)));
+  }
+  int64_t rfseek(void* stream, int64_t offset, int origin) {
+    if (!stream) return -1;
+    return std::fseek(static_cast<FILE*>(stream), static_cast<long>(offset), origin);
+  }
+  int64_t rftell(void* stream) {
+    if (!stream) return -1;
+    return static_cast<int64_t>(std::ftell(static_cast<FILE*>(stream)));
+  }
+  int rferror(void* stream) {
+    return stream ? std::ferror(static_cast<FILE*>(stream)) : 1;
+  }
+  int rfeof(void* stream) {
+    return stream ? std::feof(static_cast<FILE*>(stream)) : 1;
+  }
+  int rfflush(void* stream) {
+    return stream ? std::fflush(static_cast<FILE*>(stream)) : 0;
+  }
+  int rfgetc(void* stream) {
+    return stream ? std::fgetc(static_cast<FILE*>(stream)) : EOF;
+  }
+  int rfputc(int ch, void* stream) {
+    return stream ? std::fputc(ch, static_cast<FILE*>(stream)) : EOF;
+  }
+  char* rfgets(char* buf, int max_count, void* stream) {
+    return stream ? std::fgets(buf, max_count, static_cast<FILE*>(stream)) : nullptr;
+  }
+  int rfprintf(void* stream, const char* fmt, ...) {
+    if (!stream || !fmt) return 0;
+    va_list ap;
+    va_start(ap, fmt);
+    int r = std::vfprintf(static_cast<FILE*>(stream), fmt, ap);
+    va_end(ap);
+    return r;
+  }
+  int64_t rfsize(void* stream) {
+    if (!stream) return -1;
+    auto* f = static_cast<FILE*>(stream);
+    long cur = std::ftell(f);
+    std::fseek(f, 0, SEEK_END);
+    long end = std::ftell(f);
+    std::fseek(f, cur, SEEK_SET);
+    return static_cast<int64_t>(end);
+  }
+}
+
+// ============================================================================
 // Global Emulator Buffers (resident inside WASM Linear Memory)
 // ============================================================================
 static constexpr unsigned MAX_VIDEO_W = 1024;

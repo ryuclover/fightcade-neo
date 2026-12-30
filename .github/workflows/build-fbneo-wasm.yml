@@ -43,6 +43,7 @@ jobs:
             cores/fbneo-wasm/bridge.cpp \
             /tmp/libfbneo.a \
             -o dist-core/fbneo_ggpo.js \
+            -s USE_ZLIB=1 \
             -s MODULARIZE=1 \
             -s EXPORT_ES6=1 \
             -s EXPORT_NAME="createFBNeoGGPO" \
