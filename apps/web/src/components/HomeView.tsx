@@ -6,7 +6,6 @@ import {
   type DirectMessageItem,
   type FriendRequestItem,
 } from '../services/account-service.js';
-import { MiniCrtPreview } from './MiniCrtPreview.js';
 import {
   Check,
   Crown,
@@ -61,6 +60,11 @@ interface HomeViewProps {
  * 2. Animated GIF-like cycling highlight reel of random moments from previously played matches
  * 3. Live 60fps animated arcade attract-mode canvas if no highlights have been recorded yet
  */
+const GAME_PREVIEW_GIFS: Record<string, string> = {
+  sfiii3n: '/assets/previews/sfiii3n.gif',
+  sfiii2n: '/assets/previews/sfiii3n.gif',
+};
+
 const RoomAnimatedThumbnail: React.FC<{ room: PublicRoomListing }> = ({ room }) => {
   const frames = useMemo(() => {
     const remote = room.highlightFrames ?? [];
@@ -111,11 +115,18 @@ const RoomAnimatedThumbnail: React.FC<{ room: PublicRoomListing }> = ({ room }) 
     );
   }
 
-  // Animated 60fps arcade attract-mode fallback (never a static icon!)
+  const previewSrc = GAME_PREVIEW_GIFS[room.gameId] ?? `/assets/og/${room.gameId}.png`;
   return (
-    <div style={{ width: '100%', height: '100%', pointerEvents: 'none' }}>
-      <MiniCrtPreview muted />
-    </div>
+    <img
+      src={previewSrc}
+      alt={`Gameplay preview — ${room.gameTitle}`}
+      style={{
+        width: '100%',
+        height: '100%',
+        objectFit: 'cover',
+        display: 'block',
+      }}
+    />
   );
 };
 
