@@ -14,11 +14,13 @@ import {
   ClipExporter,
   decodeReplayCheckpoint,
   flattenMergedArcadeZip,
+  getSessionEphemeralRom,
   InputManager,
   NeoFighterCore,
   NostalgistWasmCore,
   ReplayRecorder,
   saveReplayToLibrary,
+  setSessionEphemeralRom,
   TrainingModeController,
   zipBlobHasSubfolder,
   type BootProgress,
@@ -68,6 +70,7 @@ export interface ArenaSession {
   p2pRoom?: P2PRoomSession;
   localRole?: 'p1' | 'p2' | 'spectator';
   localHasRom?: boolean;
+  initialRttMs?: number;
   peerId?: string;
   isInitiator?: boolean;
   replay?: ReplayFile;
@@ -510,59 +513,80 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         let ephemeralFileName: string | null = null;
 
         // If either player (P1 or P2, even after swapping sides!) in Netplay P2P doesn't have the ROM locally,
-        // download it ephemerally into RAM ONLY from the peer who has it!
+        // first check our in-tab RAM session cache (0s if pre-transferred in Room or from a previous match!),
+        // otherwise download it ephemerally into RAM ONLY from the peer who has it!
         if (!romBlob && isWasmLockstep && session.p2pRoom && session.localRole !== 'spectator') {
-          const p2pRoom = session.p2pRoom;
-          pushLog('info', 'netplay', 'ROM não encontrada no Vault local — baixando ROM temporária na RAM via P2P (apagada ao sair)...');
-          setStatusBanner('Baixando ROM temporária na RAM via P2P...');
-          setBootProgress({
-            percent: 16,
-            stage: 'Aguardando oponente enviar ROM temporária na RAM (apagada ao sair)...',
-            done: false,
-            failed: false,
-          });
-
-          try {
-            const received = await new Promise<{ fileName: string; blob: Blob }>((resolve, reject) => {
-              const reqTimer = setInterval(() => {
-                if (!cancelled) p2pRoom.requestEphemeralRom();
-              }, 2500);
-
-              p2pRoom.onRomReceiveProgress = (pct, fName, totalBytes) => {
-                const mb = totalBytes > 0 ? ` (${((totalBytes * pct) / 100 / (1024 * 1024)).toFixed(1)} / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB)` : '';
-                setBootProgress({
-                  percent: Math.min(34, 16 + Math.round(pct * 0.18)),
-                  stage: `Baixando "${fName}" na RAM (temporário): ${pct}%${mb}`,
-                  done: false,
-                  failed: false,
-                });
-              };
-              p2pRoom.onRomReceived = (fName, blob) => {
-                clearInterval(reqTimer);
-                p2pRoom.onRomReceiveProgress = undefined;
-                p2pRoom.onRomReceived = undefined;
-                p2pRoom.onRomError = undefined;
-                resolve({ fileName: fName, blob });
-              };
-              p2pRoom.onRomError = (msg) => {
-                clearInterval(reqTimer);
-                reject(new Error(msg));
-              };
-              p2pRoom.requestEphemeralRom();
-            });
-            romBlob = received.blob;
-            ephemeralFileName = received.fileName;
+          const cachedEphemeral = getSessionEphemeralRom(session.game.id);
+          if (cachedEphemeral) {
+            romBlob = cachedEphemeral.blob;
+            ephemeralFileName = cachedEphemeral.fileName;
             pushLog(
               'info',
               'netplay',
-              `ROM temporária "${ephemeralFileName}" (${(romBlob.size / (1024 * 1024)).toFixed(2)} MB) carregada em RAM (não salva em disco).`
+              `ROM temporária "${ephemeralFileName}" já pronta na RAM da sessão (0s de espera!).`
             );
-          } catch (err) {
-            pushLog('error', 'netplay', `Falha ao baixar ROM temporária via P2P: ${String(err)}`);
-            setBootProgress({ percent: 100, stage: 'Falha ao transferir ROM temporária via P2P', done: true, failed: true });
-            window.removeEventListener('error', onWinErr);
-            window.removeEventListener('unhandledrejection', onRej);
-            return;
+            setBootProgress({
+              percent: 34,
+              stage: `ROM "${ephemeralFileName}" pronta na RAM — iniciando emulador...`,
+              done: false,
+              failed: false,
+            });
+          } else {
+            const p2pRoom = session.p2pRoom;
+            pushLog('info', 'netplay', 'ROM não encontrada no Vault local — baixando ROM temporária na RAM via P2P (apagada ao sair)...');
+            setStatusBanner('Baixando ROM temporária na RAM via P2P...');
+            setBootProgress({
+              percent: 16,
+              stage: 'Aguardando oponente enviar ROM temporária na RAM (apagada ao sair)...',
+              done: false,
+              failed: false,
+            });
+
+            try {
+              const received = await new Promise<{ fileName: string; blob: Blob }>((resolve, reject) => {
+                const reqTimer = setInterval(() => {
+                  if (!cancelled) p2pRoom.requestEphemeralRom();
+                }, 2500);
+
+                p2pRoom.onRomReceiveProgress = (pct, fName, totalBytes, speedMBps, etaSec) => {
+                  const mb = totalBytes > 0 ? ` (${((totalBytes * pct) / 100 / (1024 * 1024)).toFixed(1)} / ${(totalBytes / (1024 * 1024)).toFixed(1)} MB)` : '';
+                  const spd = speedMBps ? ` · ${speedMBps.toFixed(1)} MB/s` : '';
+                  const eta = etaSec ? ` · ~${etaSec}s` : '';
+                  setBootProgress({
+                    percent: Math.min(34, 16 + Math.round(pct * 0.18)),
+                    stage: `Baixando "${fName}" na RAM: ${pct}%${mb}${spd}${eta}`,
+                    done: false,
+                    failed: false,
+                  });
+                };
+                p2pRoom.onRomReceived = (fName, blob) => {
+                  clearInterval(reqTimer);
+                  p2pRoom.onRomReceiveProgress = undefined;
+                  p2pRoom.onRomReceived = undefined;
+                  p2pRoom.onRomError = undefined;
+                  resolve({ fileName: fName, blob });
+                };
+                p2pRoom.onRomError = (msg) => {
+                  clearInterval(reqTimer);
+                  reject(new Error(msg));
+                };
+                p2pRoom.requestEphemeralRom();
+              });
+              romBlob = received.blob;
+              ephemeralFileName = received.fileName;
+              setSessionEphemeralRom(session.game.id, received.fileName, received.blob);
+              pushLog(
+                'info',
+                'netplay',
+                `ROM temporária "${ephemeralFileName}" (${(romBlob.size / (1024 * 1024)).toFixed(2)} MB) carregada em RAM (não salva em disco).`
+              );
+            } catch (err) {
+              pushLog('error', 'netplay', `Falha ao baixar ROM temporária via P2P: ${String(err)}`);
+              setBootProgress({ percent: 100, stage: 'Falha ao transferir ROM temporária via P2P', done: true, failed: true });
+              window.removeEventListener('error', onWinErr);
+              window.removeEventListener('unhandledrejection', onRej);
+              return;
+            }
           }
         }
 
@@ -689,8 +713,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               pushLog('info', 'netplay', `Lockstep WASM ativado (${String(locked)}) — medindo ping e sincronizando Frame 0...`);
               setStatusBanner('NETPLAY P2P — Aguardando oponente finalizar carregamento da ROM...');
 
-              // Measure initial RTT so Auto-Delay starts at the optimal frame count (e.g. 4f for ~114ms)
-              const initialRtt = await p2pRoom.measurePeerRtt();
+              // Use pre-measured Room RTT when available (instant calibration), else measure once now
+              const initialRtt = session.initialRttMs ?? (await p2pRoom.measurePeerRtt());
               if (initialRtt !== null && autoDelayRef.current) {
                 const autoFrames = Math.max(2, Math.min(8, Math.ceil(initialRtt / 2 / 16.66) + 1));
                 delayRef.current = autoFrames;

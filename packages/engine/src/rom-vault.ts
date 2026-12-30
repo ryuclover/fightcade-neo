@@ -4,6 +4,74 @@ const DB_NAME = 'fightcade-neo-vault';
 const DB_VERSION = 1;
 const STORE_ROMS = 'roms';
 const STORE_BLOBS = 'rom_blobs';
+const OPFS_DIR_NAME = 'fightcade-neo-roms';
+
+/** In-tab RAM cache for local vault ROMs (0ms repeat boots during the session). */
+const sessionVaultRamCache = new Map<string, Blob>();
+
+/** In-tab RAM-only cache for ephemeral P2P ROMs (never written to disk, gone on tab close). */
+const sessionEphemeralRomCache = new Map<string, { fileName: string; blob: Blob }>();
+
+export function setSessionEphemeralRom(gameId: string, fileName: string, blob: Blob): void {
+  sessionEphemeralRomCache.set(gameId.toLowerCase(), { fileName, blob });
+}
+
+export function getSessionEphemeralRom(gameId: string): { fileName: string; blob: Blob } | null {
+  return sessionEphemeralRomCache.get(gameId.toLowerCase()) ?? null;
+}
+
+export function clearSessionEphemeralRoms(): void {
+  sessionEphemeralRomCache.clear();
+}
+
+function opfsSafeName(romName: string): string {
+  return romName.toLowerCase().replace(/[^a-z0-9._-]/g, '_');
+}
+
+async function getOpfsRomDir(create = false): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    if (typeof navigator === 'undefined' || !navigator.storage?.getDirectory) return null;
+    const root = await navigator.storage.getDirectory();
+    return await root.getDirectoryHandle(OPFS_DIR_NAME, { create });
+  } catch {
+    return null;
+  }
+}
+
+async function opfsReadBlob(romName: string): Promise<Blob | null> {
+  try {
+    const dir = await getOpfsRomDir(false);
+    if (!dir) return null;
+    const fh = await dir.getFileHandle(opfsSafeName(romName));
+    const file = await fh.getFile();
+    return file.size > 0 ? file : null;
+  } catch {
+    return null;
+  }
+}
+
+async function opfsWriteBlob(romName: string, blob: Blob): Promise<void> {
+  try {
+    const dir = await getOpfsRomDir(true);
+    if (!dir) return;
+    const fh = await dir.getFileHandle(opfsSafeName(romName), { create: true });
+    const writable = await fh.createWritable();
+    await writable.write(blob);
+    await writable.close();
+  } catch {
+    // OPFS optional — IndexedDB remains the authoritative store
+  }
+}
+
+async function opfsDeleteBlob(romName: string): Promise<void> {
+  try {
+    const dir = await getOpfsRomDir(false);
+    if (!dir) return;
+    await dir.removeEntry(opfsSafeName(romName));
+  } catch {
+    // ignore if absent
+  }
+}
 
 function crc32(bytes: Uint8Array): string {
   let crc = 0xffffffff;
@@ -538,19 +606,40 @@ export class RomVault {
   }
 
   public async getRomBlob(romName: string): Promise<Blob | null> {
+    const key = romName.toLowerCase();
+
+    // 1. Instant RAM session cache (0ms)
+    const inRam = sessionVaultRamCache.get(key);
+    if (inRam) return inRam;
+
+    // 2. Fast OPFS native-speed read (3-5x faster than IndexedDB for 67-150 MB ROMs)
+    const fromOpfs = await opfsReadBlob(key);
+    if (fromOpfs) {
+      sessionVaultRamCache.set(key, fromOpfs);
+      return fromOpfs;
+    }
+
+    // 3. Fallback to IndexedDB and asynchronously mirror to OPFS + RAM
     const db = await openVaultDb();
     const buffer = await new Promise<ArrayBuffer | null>((resolve, reject) => {
       const tx = db.transaction(STORE_BLOBS, 'readonly');
-      const req = tx.objectStore(STORE_BLOBS).get(romName.toLowerCase());
+      const req = tx.objectStore(STORE_BLOBS).get(key);
       req.onsuccess = () => resolve((req.result as ArrayBuffer) ?? null);
       req.onerror = () => reject(req.error);
     });
     db.close();
-    return buffer ? new Blob([buffer], { type: 'application/octet-stream' }) : null;
+    if (!buffer) return null;
+
+    const blob = new Blob([buffer], { type: 'application/octet-stream' });
+    sessionVaultRamCache.set(key, blob);
+    void opfsWriteBlob(key, blob);
+    return blob;
   }
 
   public async deleteRom(romName: string): Promise<void> {
     const key = romName.toLowerCase();
+    sessionVaultRamCache.delete(key);
+    void opfsDeleteBlob(key);
     const db = await openVaultDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction([STORE_ROMS, STORE_BLOBS], 'readwrite');

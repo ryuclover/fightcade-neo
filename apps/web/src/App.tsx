@@ -112,6 +112,7 @@ export const App: React.FC = () => {
   const p2pGlobalRef = useRef<P2PGlobalRoomsClient>(new P2PGlobalRoomsClient());
   const audioRef = useRef<ArcadeAudioEngine>(new ArcadeAudioEngine());
   const handledUrlRoomRef = useRef(false);
+  const measuredRoomRttRef = useRef<number | undefined>(undefined);
 
   const [profile, setProfile] = useState<UserAccount>(loadOrCreateProfile);
   const [selectedGameId, setSelectedGameId] = useState<string>(() =>
@@ -441,6 +442,7 @@ export const App: React.FC = () => {
         p2pRoom: roomSession,
         localRole: isP1 ? 'p1' : isP2 ? 'p2' : 'spectator',
         localHasRom: Boolean(localStored) || Boolean(g.builtIn),
+        initialRttMs: measuredRoomRttRef.current,
         peerId: isP1 ? payload.p2Id : payload.p1Id,
         isInitiator: isP1,
       });
@@ -1068,7 +1070,12 @@ export const App: React.FC = () => {
             )}
             chat={roomChat}
             localRomHash={selectedRom?.sha256 ?? null}
+            localRomName={selectedRom?.romName ?? null}
+            vault={vaultRef.current}
+            p2pRoom={p2pRoomRef.current}
+            onMeasuredRtt={(ms) => { measuredRoomRttRef.current = ms; }}
             onLeave={() => {
+              measuredRoomRttRef.current = undefined;
               p2pRoomRef.current.close();
               setRoom(null);
               setRoomThumbnail(null);

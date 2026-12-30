@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { ChatMessage, GameCatalogEntry, RoomState } from '@fightcade-neo/shared';
-import { preloadWasmCore } from '@fightcade-neo/engine';
+import { matchGameByFileName, type ChatMessage, type GameCatalogEntry, type RoomState } from '@fightcade-neo/shared';
+import {
+  flattenMergedArcadeZip,
+  getSessionEphemeralRom,
+  preloadWasmCore,
+  setSessionEphemeralRom,
+  zipBlobHasSubfolder,
+  type RomVault,
+} from '@fightcade-neo/engine';
+import type { P2PRoomSession } from '../services/p2p-network.js';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -28,6 +36,10 @@ interface RoomViewProps {
   playerMetaById?: Record<string, { avatarSrc?: string; rankTier?: string; rating?: number }>;
   chat: ChatMessage[];
   localRomHash: string | null;
+  localRomName?: string | null;
+  vault?: RomVault;
+  p2pRoom?: P2PRoomSession;
+  onMeasuredRtt?: (rttMs: number) => void;
   onLeave: () => void;
   onSetRole: (role: 'p1' | 'p2' | 'spectator') => void;
   onSetTransport: (mode: 'host-stream' | 'rollback') => void;
@@ -69,6 +81,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
   selfRankTier = 'B',
   playerMetaById,
   chat,
+  localRomHash,
+  localRomName,
+  vault,
+  p2pRoom,
+  onMeasuredRtt,
   onLeave,
   onSetRole,
   onSetTransport,
@@ -83,6 +100,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
 }) => {
   const [msg, setMsg] = useState('');
   const [copied, setCopied] = useState(false);
+  const [livePeerRtt, setLivePeerRtt] = useState<number | null>(null);
+  const [preSyncStatus, setPreSyncStatus] = useState<{
+    state: 'idle' | 'sending' | 'receiving' | 'ready';
+    pct: number;
+    speedMBps?: number;
+    etaSec?: number;
+  }>(() =>
+    getSessionEphemeralRom(game.id) ? { state: 'ready', pct: 100 } : { state: 'idle', pct: 0 }
+  );
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   const me = room.members.find((m) => m.id === selfId);
@@ -93,6 +119,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const isHostStream = room.transportMode !== 'rollback';
   const isLocalHost = room.hostId === selfId;
   const isRankedRoom = room.code.startsWith('RK');
+  const hasLocalRom = Boolean(localRomHash) || Boolean(game.builtIn);
   const hostMember = p1 ?? p2;
   const hostQuery = hostMember?.nickname ? `&host=${encodeURIComponent(hostMember.nickname)}` : '';
   const inviteUrl = `${window.location.origin}/r/${room.code}?game=${room.gameId}${hostQuery}`;
@@ -107,6 +134,115 @@ export const RoomView: React.FC<RoomViewProps> = ({
       void preloadWasmCore(game.core);
     }
   }, [game.core]);
+
+  // Measure real P1 <-> P2 RTT while waiting in the room so ping & optimal delay are known upfront
+  useEffect(() => {
+    if (!p2pRoom || !p1 || !p2) {
+      setLivePeerRtt(null);
+      return;
+    }
+    let stopped = false;
+    const measure = async () => {
+      const ms = await p2pRoom.measurePeerRtt();
+      if (!stopped && ms !== null) {
+        setLivePeerRtt(ms);
+        onMeasuredRtt?.(ms);
+      }
+    };
+    void measure();
+    const timer = window.setInterval(() => void measure(), 3000);
+    return () => {
+      stopped = true;
+      window.clearInterval(timer);
+    };
+  }, [p2pRoom, p1?.id, p2?.id]);
+
+  // Pre-transfer ephemeral ROM into opponent's RAM while still in the Room (0s wait when clicking Start!)
+  useEffect(() => {
+    if (!p2pRoom || !p1 || !p2 || isHostStream || game.builtIn) return;
+    let cancelled = false;
+
+    if (hasLocalRom && vault) {
+      let sending = false;
+      p2pRoom.onRomRequested = (fromPeerId) => {
+        if (sending || cancelled) return;
+        sending = true;
+        setPreSyncStatus({ state: 'sending', pct: 0 });
+        void (async () => {
+          try {
+            const targetRomName = localRomName || game.romName;
+            let blob = await vault.getRomBlob(targetRomName);
+            if (!blob && targetRomName !== game.romName) {
+              blob = await vault.getRomBlob(game.romName);
+            }
+            if (!blob) {
+              sending = false;
+              return;
+            }
+            const matchedCatalog = matchGameByFileName(targetRomName);
+            let effectiveFileName =
+              game.core === 'fbneo' && matchedCatalog ? matchedCatalog.romName : targetRomName;
+            let effectiveBlob = blob;
+            if (game.core === 'fbneo' && targetRomName.toLowerCase().endsWith('.zip')) {
+              const needsFlatten = await zipBlobHasSubfolder(blob);
+              if (needsFlatten) {
+                const rawBytes = new Uint8Array(await blob.arrayBuffer());
+                const flattened = flattenMergedArcadeZip(rawBytes, matchedCatalog?.id);
+                if (flattened) {
+                  const copy = new Uint8Array(flattened.bytes.byteLength);
+                  copy.set(flattened.bytes);
+                  effectiveBlob = new Blob([copy.buffer], { type: 'application/octet-stream' });
+                  effectiveFileName = flattened.outputFileName;
+                }
+              }
+            }
+            await p2pRoom.sendEphemeralRom(fromPeerId, effectiveFileName, effectiveBlob, (pct, speedMBps, etaSec) => {
+              if (!cancelled) {
+                setPreSyncStatus({
+                  state: pct >= 100 ? 'ready' : 'sending',
+                  pct,
+                  speedMBps,
+                  etaSec,
+                });
+              }
+            });
+          } catch {
+            sending = false;
+          }
+        })();
+      };
+      return () => {
+        cancelled = true;
+        p2pRoom.onRomRequested = undefined;
+      };
+    }
+
+    if (!hasLocalRom && !getSessionEphemeralRom(game.id)) {
+      p2pRoom.onRomReceiveProgress = (pct, _fName, _total, speedMBps, etaSec) => {
+        if (!cancelled) {
+          setPreSyncStatus({ state: pct >= 100 ? 'ready' : 'receiving', pct, speedMBps, etaSec });
+        }
+      };
+      p2pRoom.onRomReceived = (fName, blob) => {
+        setSessionEphemeralRom(game.id, fName, blob);
+        if (!cancelled) {
+          setPreSyncStatus({ state: 'ready', pct: 100 });
+        }
+      };
+      p2pRoom.requestEphemeralRom();
+      const retry = window.setInterval(() => {
+        if (!cancelled && !getSessionEphemeralRom(game.id)) {
+          p2pRoom.requestEphemeralRom();
+        }
+      }, 3000);
+      return () => {
+        cancelled = true;
+        window.clearInterval(retry);
+        p2pRoom.onRomReceiveProgress = undefined;
+        p2pRoom.onRomReceived = undefined;
+      };
+    }
+  }, [p2pRoom, p1?.id, p2?.id, isHostStream, hasLocalRom, game.id, game.romName, game.core, game.builtIn, localRomName, vault]);
 
   const copyLink = async () => {
     try {
@@ -166,6 +302,15 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   const renderPlayerCard = (seat: 'p1' | 'p2', member: NonNullable<typeof p1>) => {
     const isMe = member.id === selfId;
+    const displayPing = isMe ? null : (livePeerRtt ?? (member.pingMs > 0 ? member.pingMs : null));
+    const pingColor =
+      displayPing === null
+        ? '#8c96ad'
+        : displayPing <= 65
+          ? '#4ade80'
+          : displayPing <= 125
+            ? '#fbbf24'
+            : '#f87171';
     return (
       <div className={`room-stage-player-card ${seat === 'p2' ? 'p2' : ''}`}>
         <img
@@ -177,7 +322,14 @@ export const RoomView: React.FC<RoomViewProps> = ({
           {member.nickname}
         </strong>
         <span style={{ fontSize: 12.5, color: '#8c96ad', marginTop: 4, marginBottom: 14 }}>
-          {getRankLabel(member.id)} · {isMe ? 'Local' : `${member.pingMs || 18} ms`}
+          {getRankLabel(member.id)} ·{' '}
+          {isMe ? (
+            'Local'
+          ) : (
+            <span style={{ color: pingColor, fontWeight: 700 }}>
+              {displayPing !== null ? `${displayPing} ms` : 'Conectando...'}
+            </span>
+          )}
         </span>
         <button
           type="button"
@@ -357,6 +509,32 @@ export const RoomView: React.FC<RoomViewProps> = ({
           {p1 ? renderPlayerCard('p1', p1) : renderEmptySeat('p1')}
           {p2 ? renderPlayerCard('p2', p2) : renderEmptySeat('p2')}
         </div>
+
+        {/* Pre-Sync ROM Progress Badge in Netplay P2P mode */}
+        {!isHostStream && p1 && p2 && preSyncStatus.state !== 'idle' && (
+          <div
+            className="pill mono"
+            style={{
+              padding: '6px 14px',
+              fontSize: 11.5,
+              borderColor:
+                preSyncStatus.state === 'ready'
+                  ? 'rgba(34, 197, 94, 0.45)'
+                  : 'rgba(56, 189, 248, 0.4)',
+              background:
+                preSyncStatus.state === 'ready'
+                  ? 'rgba(34, 197, 94, 0.1)'
+                  : 'rgba(56, 189, 248, 0.08)',
+              color: preSyncStatus.state === 'ready' ? '#4ade80' : '#7dd3fc',
+            }}
+          >
+            {preSyncStatus.state === 'ready'
+              ? '⚡ ROM sincronizada na RAM — início instantâneo!'
+              : preSyncStatus.state === 'sending'
+                ? `⚡ Pré-enviando ROM p/ RAM do oponente: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`
+                : `⚡ Pré-carregando ROM na RAM: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`}
+          </div>
+        )}
 
         {/* Primary Match Action Strip (Always clear whether waiting or ready to start) */}
         <div className="row" style={{ gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
