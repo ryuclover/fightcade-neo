@@ -751,7 +751,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
               const p1Inputs = new Map<number, number>();
               const p2Inputs = new Map<number, number>();
-              const recentLocal: Array<[number, number]> = [];
+              // GGPO Sliding Window: keep every local frame until explicitly ACKed by opponent!
+              const unackedLocal: Array<[number, number]> = [];
+              let remoteAckedLocalFrame = -1;
+              let highestContiguousRemoteFrame = -1;
+              let smoothedFrameAdv = 0;
+              let liveRttMs = initialRtt ?? 40;
               let lastLocalMask = 0;
               let lastRemoteMask = 0;
               let remoteReady = false;
@@ -878,6 +883,31 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   p1Inputs.set(frame, mask);
                 }
                 lastRemoteMask = mask;
+                // Advance contiguous ACK watermark
+                const remoteMap = localRole === 'p1' ? p2Inputs : p1Inputs;
+                if (highestContiguousRemoteFrame < 0) {
+                  highestContiguousRemoteFrame = frame;
+                } else {
+                  while (remoteMap.has(highestContiguousRemoteFrame + 1)) {
+                    highestContiguousRemoteFrame++;
+                  }
+                  if (frame > highestContiguousRemoteFrame + 16) {
+                    highestContiguousRemoteFrame = frame;
+                  }
+                }
+              };
+
+              p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame) => {
+                if (remoteAckFrame > remoteAckedLocalFrame) {
+                  remoteAckedLocalFrame = remoteAckFrame;
+                  while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
+                    unackedLocal.shift();
+                  }
+                }
+                // Fightcade/GGPO Time Sync: estimate clock advantage compensated for one-way latency
+                const oneWayFrames = (liveRttMs / 2) / 16.6667;
+                const instantAdv = currentFrame - (remoteCurrentFrame + oneWayFrames);
+                smoothedFrameAdv = smoothedFrameAdv * 0.85 + instantAdv * 0.15;
               };
 
               p2pRoom.onLockstepReady = (role) => {
@@ -902,6 +932,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               const rttTimer = setInterval(() => {
                 void p2pRoom.measurePeerRtt().then((ms) => {
                   if (ms !== null) {
+                    liveRttMs = ms;
                     if (autoDelayRef.current) {
                       const recommended = Math.max(2, Math.min(8, Math.ceil(ms / 2 / 16.66) + 1));
                       if (recommended > delayRef.current) {
@@ -909,12 +940,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                         setInputDelay(recommended);
                       }
                     }
-                    setNetStats((prev) => ({ ...prev, rttMs: ms, inputDelay: delayRef.current }));
+                    setNetStats((prev) => ({
+                      ...prev,
+                      rttMs: ms,
+                      inputDelay: delayRef.current,
+                      frameAdvantage: Math.round(smoothedFrameAdv),
+                    }));
                   }
                 });
               }, 2000);
 
-              const STEP_MS = 1000 / 60;
+              const BASE_STEP_MS = 1000 / 60;
               let lsRaf = 0;
               const lsLoop = (now: number) => {
                 if (cancelled) return;
@@ -922,24 +958,38 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 lastTime = now;
 
                 if (!pausedRef.current) {
+                  // Fightcade/GGPO Time Sync: micro-adjust frame pacing (±0.8ms) to eliminate clock drift!
+                  const timeSyncStepMs =
+                    smoothedFrameAdv > 1.5
+                      ? BASE_STEP_MS + 0.8
+                      : smoothedFrameAdv < -1.5
+                        ? BASE_STEP_MS - 0.8
+                        : BASE_STEP_MS;
                   accumulator += dt;
-                  while (accumulator >= STEP_MS) {
-                    accumulator -= STEP_MS;
+                  while (accumulator >= timeSyncStepMs) {
+                    accumulator -= timeSyncStepMs;
                     const activeDelay = Math.max(2, delayRef.current);
 
-                    // Always poll & apply local inputs; duplicate packet on button transitions to beat packet loss!
+                    // GGPO Sliding Window + 8ms FEC Burst on button transitions (beats Wi-Fi burst loss!)
                     const localMaskNow = inputMgr.poll();
                     const inputChanged = localMaskNow !== lastLocalMask;
                     lastLocalMask = localMaskNow;
                     while (nextSendFrame <= currentFrame + activeDelay) {
                       if (localRole === 'p1') p1Inputs.set(nextSendFrame, localMaskNow);
                       else p2Inputs.set(nextSendFrame, localMaskNow);
-                      recentLocal.push([nextSendFrame, localMaskNow]);
-                      if (recentLocal.length > 12) recentLocal.shift();
-                      p2pRoom.sendLockstepBatch([...recentLocal]);
+                      unackedLocal.push([nextSendFrame, localMaskNow]);
+                      if (unackedLocal.length > 24) unackedLocal.shift();
+                      const ackToSend = Math.max(0, highestContiguousRemoteFrame);
+                      const batchCopy = [...unackedLocal];
+                      p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy);
                       if (inputChanged) {
-                        // Send immediate redundant copy on press/release edge to eliminate dropped button edges!
-                        p2pRoom.sendLockstepBatch([...recentLocal]);
+                        // 8ms delayed FEC re-burst defeats consecutive Wi-Fi packet drops!
+                        const curF = currentFrame;
+                        setTimeout(() => {
+                          if (!cancelled) {
+                            p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), curF, batchCopy);
+                          }
+                        }, 8);
                       }
                       nextSendFrame++;
                     }
@@ -978,6 +1028,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 clearInterval(sigTimer);
                 manualSyncRef.current = null;
                 p2pRoom.onLockstepInput = undefined;
+                p2pRoom.onGgpoPacket = undefined;
                 p2pRoom.onLockstepReady = undefined;
                 p2pRoom.onUdpChannelState = undefined;
                 p2pRoom.onSyncStateReceived = undefined;
