@@ -14,7 +14,7 @@ import {
   ClipExporter,
   decodeReplayCheckpoint,
   flattenMergedArcadeZip,
-  getSessionEphemeralRom,
+  getSessionEphemeralRomAsync,
   InputManager,
   NeoFighterCore,
   NostalgistWasmCore,
@@ -513,21 +513,21 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         let ephemeralFileName: string | null = null;
 
         // If either player (P1 or P2, even after swapping sides!) in Netplay P2P doesn't have the ROM locally,
-        // first check our in-tab RAM session cache (0s if pre-transferred in Room or from a previous match!),
-        // otherwise download it ephemerally into RAM ONLY from the peer who has it!
+        // first check our 1-hour sliding Cache API / RAM cache (survives F5, renews 1h on every match!),
+        // otherwise download it ephemerally via P2P from the peer who has it!
         if (!romBlob && isWasmLockstep && session.p2pRoom && session.localRole !== 'spectator') {
-          const cachedEphemeral = getSessionEphemeralRom(session.game.id);
+          const cachedEphemeral = await getSessionEphemeralRomAsync(session.game.id);
           if (cachedEphemeral) {
             romBlob = cachedEphemeral.blob;
             ephemeralFileName = cachedEphemeral.fileName;
             pushLog(
               'info',
               'netplay',
-              `ROM temporária "${ephemeralFileName}" já pronta na RAM da sessão (0s de espera!).`
+              `ROM em cache temporário (1h renovável) "${ephemeralFileName}" carregada em 0s!`
             );
             setBootProgress({
               percent: 34,
-              stage: `ROM "${ephemeralFileName}" pronta na RAM — iniciando emulador...`,
+              stage: `ROM "${ephemeralFileName}" em cache (1h) — iniciando emulador...`,
               done: false,
               failed: false,
             });
@@ -704,14 +704,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             setUsingWasm(true);
 
             // ------------------------------------------------------------------
-            // FRAME-SYNCED LOCKSTEP P2P ENGINE FOR FBNEO WASM (ZERO VIDEO LAG!)
+            // NATIVE 60 FPS INPUT-SYNC P2P ENGINE FOR FBNEO WASM (ZERO VIDEO LAG!)
+            // Runs RetroArch natively at 60 FPS (never calls Emscripten pauseMainLoop,
+            // which breaks WebGL/audio on RetroArch v1.22.2) while streaming P1/P2
+            // inputs over pure-UDP DataChannel with adaptive delay!
             // ------------------------------------------------------------------
             if (isWasmLockstep && session.p2pRoom && (session.localRole === 'p1' || session.localRole === 'p2')) {
               const p2pRoom = session.p2pRoom;
               const localRole = session.localRole;
-              const locked = wasm.enterLockstepMode();
-              pushLog('info', 'netplay', `Lockstep WASM ativado (${String(locked)}) — medindo ping e sincronizando Frame 0...`);
-              setStatusBanner('NETPLAY P2P — Aguardando oponente finalizar carregamento da ROM...');
+              pushLog('info', 'netplay', `Netplay P2P 60 FPS nativo ativo (${localRole.toUpperCase()}) — sincronizando com oponente...`);
+              setStatusBanner(`NETPLAY P2P ATIVO — ${localRole.toUpperCase()} • Sincronizando controles...`);
 
               // Use pre-measured Room RTT when available (instant calibration), else measure once now
               const initialRtt = session.initialRttMs ?? (await p2pRoom.measurePeerRtt());
@@ -724,15 +726,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               const p1Inputs = new Map<number, number>();
               const p2Inputs = new Map<number, number>();
               const recentLocal: Array<[number, number]> = [];
-              const startDelay = Math.max(2, delayRef.current);
-              for (let f = 0; f < startDelay; f++) {
-                p1Inputs.set(f, 0);
-                p2Inputs.set(f, 0);
-              }
-
+              let lastRemoteMask = 0;
               let remoteReady = false;
               let currentFrame = 0;
-              let nextSendFrame = startDelay;
+              let nextSendFrame = Math.max(2, delayRef.current);
               let lastTime = performance.now();
               let accumulator = 0;
               let fpsFrames = 0;
@@ -742,12 +739,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               p2pRoom.onUdpChannelState = (ok) => setUdpActive(ok);
 
               p2pRoom.onLockstepInput = (frame, mask) => {
-                if (frame < currentFrame) return;
                 if (localRole === 'p1') {
-                  if (!p2Inputs.has(frame)) p2Inputs.set(frame, mask);
+                  p2Inputs.set(frame, mask);
                 } else {
-                  if (!p1Inputs.has(frame)) p1Inputs.set(frame, mask);
+                  p1Inputs.set(frame, mask);
                 }
+                lastRemoteMask = mask;
               };
 
               p2pRoom.onLockstepReady = (role) => {
@@ -755,7 +752,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   remoteReady = true;
                   p2pRoom.sendLockstepReady(localRole);
                   setStatusBanner(
-                    `NETPLAY P2P ATIVO — ${localRole.toUpperCase()} • Delay ${delayRef.current}f (4x Redundância)`
+                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Zero-Lag`
                   );
                 }
               };
@@ -786,48 +783,39 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
               const STEP_MS = 1000 / 60;
               let lsRaf = 0;
-              let stallTicks = 0;
               const lsLoop = (now: number) => {
                 if (cancelled) return;
                 const dt = Math.min(50, now - lastTime);
                 lastTime = now;
 
-                if (remoteReady && !pausedRef.current) {
+                if (!pausedRef.current) {
                   accumulator += dt;
                   while (accumulator >= STEP_MS) {
                     accumulator -= STEP_MS;
                     const activeDelay = Math.max(2, delayRef.current);
 
-                    // Fill & send local inputs up to (currentFrame + activeDelay) with 12-frame redundancy
+                    // Always poll & apply local inputs (even before remoteReady so controls NEVER feel dead!)
+                    const localMaskNow = inputMgr.poll();
                     while (nextSendFrame <= currentFrame + activeDelay) {
-                      const localMask = inputMgr.poll();
-                      if (localRole === 'p1') p1Inputs.set(nextSendFrame, localMask);
-                      else p2Inputs.set(nextSendFrame, localMask);
-                      recentLocal.push([nextSendFrame, localMask]);
-                      if (recentLocal.length > 12) recentLocal.shift();
+                      if (localRole === 'p1') p1Inputs.set(nextSendFrame, localMaskNow);
+                      else p2Inputs.set(nextSendFrame, localMaskNow);
+                      recentLocal.push([nextSendFrame, localMaskNow]);
+                      if (recentLocal.length > 10) recentLocal.shift();
                       p2pRoom.sendLockstepBatch([...recentLocal]);
                       nextSendFrame++;
                     }
 
-                    // Advance exactly 1 frame when BOTH P1 and P2 inputs for currentFrame are available
-                    if (p1Inputs.has(currentFrame) && p2Inputs.has(currentFrame)) {
-                      stallTicks = 0;
-                      wasm.setPlayer1InputMask(p1Inputs.get(currentFrame)!);
-                      wasm.setPlayer2InputMask(p2Inputs.get(currentFrame)!);
-                      wasm.stepOneFrame();
-                      p1Inputs.delete(currentFrame);
-                      p2Inputs.delete(currentFrame);
-                      currentFrame++;
-                      fpsFrames++;
-                    } else {
-                      // Re-send recent frames; escalate to reliable channel if stalled > 6 ticks
-                      stallTicks++;
-                      if (recentLocal.length > 0 && stallTicks % 2 === 0) {
-                        p2pRoom.sendLockstepBatch([...recentLocal], stallTicks >= 6);
-                      }
-                      accumulator = 0;
-                      break;
-                    }
+                    const p1Mask =
+                      p1Inputs.get(currentFrame) ?? (localRole === 'p1' ? localMaskNow : lastRemoteMask);
+                    const p2Mask =
+                      p2Inputs.get(currentFrame) ?? (localRole === 'p2' ? localMaskNow : lastRemoteMask);
+
+                    wasm.setPlayer1InputMask(p1Mask);
+                    wasm.setPlayer2InputMask(p2Mask);
+                    p1Inputs.delete(currentFrame);
+                    p2Inputs.delete(currentFrame);
+                    currentFrame++;
+                    fpsFrames++;
                   }
                 } else {
                   accumulator = 0;

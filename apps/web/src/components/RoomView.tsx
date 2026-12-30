@@ -3,6 +3,7 @@ import { matchGameByFileName, type ChatMessage, type GameCatalogEntry, type Room
 import {
   flattenMergedArcadeZip,
   getSessionEphemeralRom,
+  getSessionEphemeralRomAsync,
   preloadWasmCore,
   setSessionEphemeralRom,
   zipBlobHasSubfolder,
@@ -217,27 +218,37 @@ export const RoomView: React.FC<RoomViewProps> = ({
       };
     }
 
-    if (!hasLocalRom && !getSessionEphemeralRom(game.id)) {
-      p2pRoom.onRomReceiveProgress = (pct, _fName, _total, speedMBps, etaSec) => {
-        if (!cancelled) {
-          setPreSyncStatus({ state: pct >= 100 ? 'ready' : 'receiving', pct, speedMBps, etaSec });
-        }
-      };
-      p2pRoom.onRomReceived = (fName, blob) => {
-        setSessionEphemeralRom(game.id, fName, blob);
-        if (!cancelled) {
+    if (!hasLocalRom) {
+      let stopped = false;
+      let retry: number | null = null;
+      void getSessionEphemeralRomAsync(game.id).then((cached) => {
+        if (stopped || cancelled) return;
+        if (cached) {
           setPreSyncStatus({ state: 'ready', pct: 100 });
+          return;
         }
-      };
-      p2pRoom.requestEphemeralRom();
-      const retry = window.setInterval(() => {
-        if (!cancelled && !getSessionEphemeralRom(game.id)) {
-          p2pRoom.requestEphemeralRom();
-        }
-      }, 3000);
+        p2pRoom.onRomReceiveProgress = (pct, _fName, _total, speedMBps, etaSec) => {
+          if (!cancelled) {
+            setPreSyncStatus({ state: pct >= 100 ? 'ready' : 'receiving', pct, speedMBps, etaSec });
+          }
+        };
+        p2pRoom.onRomReceived = (fName, blob) => {
+          setSessionEphemeralRom(game.id, fName, blob);
+          if (!cancelled) {
+            setPreSyncStatus({ state: 'ready', pct: 100 });
+          }
+        };
+        p2pRoom.requestEphemeralRom();
+        retry = window.setInterval(() => {
+          if (!cancelled && !getSessionEphemeralRom(game.id)) {
+            p2pRoom.requestEphemeralRom();
+          }
+        }, 3000);
+      });
       return () => {
+        stopped = true;
         cancelled = true;
-        window.clearInterval(retry);
+        if (retry !== null) window.clearInterval(retry);
         p2pRoom.onRomReceiveProgress = undefined;
         p2pRoom.onRomReceived = undefined;
       };

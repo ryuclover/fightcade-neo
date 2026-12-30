@@ -5,23 +5,155 @@ const DB_VERSION = 1;
 const STORE_ROMS = 'roms';
 const STORE_BLOBS = 'rom_blobs';
 const OPFS_DIR_NAME = 'fightcade-neo-roms';
+const EPHEMERAL_CACHE_NAME = 'fightcade-neo-ephemeral-roms-v1';
+const EPHEMERAL_META_KEY = 'fightcade-neo-ephemeral-meta-v1';
+const EPHEMERAL_TTL_MS = 60 * 60 * 1000; // 1 hour sliding TTL (renewed on every match)
 
 /** In-tab RAM cache for local vault ROMs (0ms repeat boots during the session). */
 const sessionVaultRamCache = new Map<string, Blob>();
 
-/** In-tab RAM-only cache for ephemeral P2P ROMs (never written to disk, gone on tab close). */
-const sessionEphemeralRomCache = new Map<string, { fileName: string; blob: Blob }>();
+/** In-tab RAM mirror for ephemeral P2P ROMs (backed by 1h sliding Cache API). */
+const sessionEphemeralRomCache = new Map<string, { fileName: string; blob: Blob; expiresAt: number }>();
 
-export function setSessionEphemeralRom(gameId: string, fileName: string, blob: Blob): void {
-  sessionEphemeralRomCache.set(gameId.toLowerCase(), { fileName, blob });
+interface EphemeralMetaRecord {
+  fileName: string;
+  expiresAt: number;
 }
 
+function readEphemeralMeta(): Record<string, EphemeralMetaRecord> {
+  try {
+    const raw = localStorage.getItem(EPHEMERAL_META_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, EphemeralMetaRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeEphemeralMeta(meta: Record<string, EphemeralMetaRecord>): void {
+  try {
+    localStorage.setItem(EPHEMERAL_META_KEY, JSON.stringify(meta));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function ephemeralCacheKey(gameId: string): string {
+  return `https://fightcade-neo.local/ephemeral-rom/${gameId.toLowerCase()}`;
+}
+
+/** Removes any ephemeral ROM whose 1-hour sliding window has expired. */
+export async function purgeExpiredEphemeralRoms(): Promise<void> {
+  const now = Date.now();
+  const meta = readEphemeralMeta();
+  let changed = false;
+  const expiredIds: string[] = [];
+
+  for (const [id, rec] of Object.entries(meta)) {
+    if (!rec || rec.expiresAt <= now) {
+      delete meta[id];
+      sessionEphemeralRomCache.delete(id);
+      expiredIds.push(id);
+      changed = true;
+    }
+  }
+  if (changed) writeEphemeralMeta(meta);
+
+  if (expiredIds.length > 0 && typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(EPHEMERAL_CACHE_NAME);
+      await Promise.all(expiredIds.map((id) => cache.delete(ephemeralCacheKey(id))));
+    } catch {
+      // ignore
+    }
+  }
+}
+
+/**
+ * Stores a peer-transferred ROM in RAM + Cache API with a 1-hour sliding TTL.
+ * Survives page reloads (F5/Ctrl+F5) during the 1h window and auto-expires after 1h of inactivity.
+ */
+export function setSessionEphemeralRom(gameId: string, fileName: string, blob: Blob): void {
+  const key = gameId.toLowerCase();
+  const expiresAt = Date.now() + EPHEMERAL_TTL_MS;
+  sessionEphemeralRomCache.set(key, { fileName, blob, expiresAt });
+
+  const meta = readEphemeralMeta();
+  meta[key] = { fileName, expiresAt };
+  writeEphemeralMeta(meta);
+
+  if (typeof caches !== 'undefined') {
+    void caches
+      .open(EPHEMERAL_CACHE_NAME)
+      .then((cache) =>
+        cache.put(
+          ephemeralCacheKey(key),
+          new Response(blob, { headers: { 'Content-Type': 'application/octet-stream' } })
+        )
+      )
+      .catch(() => {});
+  }
+}
+
+/** Synchronous RAM check (also renews the 1h sliding TTL on hit). */
 export function getSessionEphemeralRom(gameId: string): { fileName: string; blob: Blob } | null {
-  return sessionEphemeralRomCache.get(gameId.toLowerCase()) ?? null;
+  const key = gameId.toLowerCase();
+  const hit = sessionEphemeralRomCache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    sessionEphemeralRomCache.delete(key);
+    return null;
+  }
+  // Renew 1h sliding TTL on every match!
+  hit.expiresAt = Date.now() + EPHEMERAL_TTL_MS;
+  const meta = readEphemeralMeta();
+  meta[key] = { fileName: hit.fileName, expiresAt: hit.expiresAt };
+  writeEphemeralMeta(meta);
+  return { fileName: hit.fileName, blob: hit.blob };
+}
+
+/**
+ * Checks RAM first, then 1-hour Cache API (survives F5/reopen!), and renews the 1h TTL on every match.
+ */
+export async function getSessionEphemeralRomAsync(
+  gameId: string
+): Promise<{ fileName: string; blob: Blob } | null> {
+  void purgeExpiredEphemeralRoms();
+  const syncHit = getSessionEphemeralRom(gameId);
+  if (syncHit) return syncHit;
+
+  const key = gameId.toLowerCase();
+  const meta = readEphemeralMeta();
+  const rec = meta[key];
+  if (!rec || rec.expiresAt <= Date.now()) return null;
+
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(EPHEMERAL_CACHE_NAME);
+      const resp = await cache.match(ephemeralCacheKey(key));
+      if (resp) {
+        const blob = await resp.blob();
+        if (blob.size > 0) {
+          // Renew 1h sliding TTL!
+          const nextExpires = Date.now() + EPHEMERAL_TTL_MS;
+          sessionEphemeralRomCache.set(key, { fileName: rec.fileName, blob, expiresAt: nextExpires });
+          meta[key] = { fileName: rec.fileName, expiresAt: nextExpires };
+          writeEphemeralMeta(meta);
+          return { fileName: rec.fileName, blob };
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return null;
 }
 
 export function clearSessionEphemeralRoms(): void {
   sessionEphemeralRomCache.clear();
+  writeEphemeralMeta({});
+  if (typeof caches !== 'undefined') {
+    void caches.delete(EPHEMERAL_CACHE_NAME).catch(() => {});
+  }
 }
 
 function opfsSafeName(romName: string): string {
