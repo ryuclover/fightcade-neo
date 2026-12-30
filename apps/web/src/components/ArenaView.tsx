@@ -915,7 +915,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 }
               };
 
-              p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame) => {
+              p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame, _entries, sharedDelay) => {
                 rxPkts++;
                 lastRemoteCurrentFrame = remoteCurrentFrame;
                 if (remoteAckFrame > remoteAckedLocalFrame) {
@@ -923,6 +923,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
                     unackedLocal.shift();
                   }
+                }
+                // P2 ALWAYS adopts P1's authoritative sharedDelay so both sides apply inputs on the EXACT same frame!
+                if (localRole === 'p2' && sharedDelay >= 2 && sharedDelay <= 10 && sharedDelay !== delayRef.current) {
+                  delayRef.current = sharedDelay;
+                  setInputDelay(sharedDelay);
                 }
                 // Snap frame counter if P1/P2 booted seconds apart so input frame numbers ALWAYS match!
                 if (Math.abs(remoteCurrentFrame - currentFrame) > 20 && localRole === 'p2') {
@@ -946,18 +951,40 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               p2pRoom.onLockstepReady = (role) => {
                 if (role !== localRole && !remoteReady) {
                   remoteReady = true;
-                  // Reset both frame counters to 0 at handshake so P1 & P2 start aligned!
+                  const initDelay = Math.max(3, delayRef.current);
+                  delayRef.current = initDelay;
+                  setInputDelay(initDelay);
                   currentFrame = 0;
-                  nextSendFrame = Math.max(2, delayRef.current);
+                  nextSendFrame = initDelay;
                   unackedLocal.length = 0;
                   p1Inputs.clear();
                   p2Inputs.clear();
-                  highestContiguousRemoteFrame = -1;
-                  remoteAckedLocalFrame = -1;
+                  for (let f = 0; f < initDelay; f++) {
+                    p1Inputs.set(f, 0);
+                    p2Inputs.set(f, 0);
+                  }
+                  highestContiguousRemoteFrame = initDelay - 1;
+                  remoteAckedLocalFrame = initDelay - 1;
                   p2pRoom.sendLockstepReady(localRole);
-                  pushLog('info', 'netplay', `Handshake pronto (${localRole.toUpperCase()}): contadores zerados no Frame 0 | UDP=${String(p2pRoom.hasOpenUdpChannel())} | RTT=${liveRttMs}ms | Delay=${delayRef.current}f`);
+                  // Synchronized board RESET compensated by RTT/2 so BOTH CPS3 boards boot Frame 0 together!
+                  const resetDelayMs = localRole === 'p1' ? Math.round(liveRttMs / 2) : 0;
+                  setTimeout(() => {
+                    if (!cancelled) {
+                      wasm.restart();
+                      currentFrame = 0;
+                      nextSendFrame = delayRef.current;
+                      unackedLocal.length = 0;
+                      p1Inputs.clear();
+                      p2Inputs.clear();
+                    }
+                  }, resetDelayMs);
+                  pushLog(
+                    'info',
+                    'netplay',
+                    `Handshake pronto (${localRole.toUpperCase()}): Reset sincronizado (+${resetDelayMs}ms) | UDP=${String(p2pRoom.hasOpenUdpChannel())} | RTT=${liveRttMs}ms | SharedDelay=${initDelay}f`
+                  );
                   setStatusBanner(
-                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Detector de Desync Ativo`
+                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Shared Delay ${initDelay}f • Time Sync Ativo`
                   );
                 }
               };
@@ -975,8 +1002,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 void p2pRoom.measurePeerRtt().then((ms) => {
                   if (ms !== null) {
                     liveRttMs = ms;
-                    if (autoDelayRef.current) {
-                      const recommended = Math.max(2, Math.min(8, Math.ceil(ms / 2 / 16.66) + 1));
+                    // Only P1 updates authoritative sharedDelay (broadcast to P2 in every UDP packet!)
+                    if (localRole === 'p1' && autoDelayRef.current) {
+                      const recommended = Math.max(3, Math.min(8, Math.ceil(ms / 2 / 16.66) + 1));
                       if (recommended > delayRef.current) {
                         delayRef.current = recommended;
                         setInputDelay(recommended);
@@ -1023,18 +1051,17 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       if (unackedLocal.length > 24) unackedLocal.shift();
                       const ackToSend = Math.max(0, highestContiguousRemoteFrame);
                       const batchCopy = [...unackedLocal];
-                      p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy);
+                      p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy, activeDelay);
                       txPkts++;
                       if (inputChanged) {
                         if (localMaskNow !== 0 && buttonEdgeLogs < 12) {
                           buttonEdgeLogs++;
                           pushLog('info', 'netplay-tx', `Local mask=0x${localMaskNow.toString(16)} @f=${nextSendFrame} (curF=${currentFrame})`);
                         }
-                        // 8ms delayed FEC re-burst defeats consecutive Wi-Fi packet drops!
                         const curF = currentFrame;
                         setTimeout(() => {
                           if (!cancelled) {
-                            p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), curF, batchCopy);
+                            p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), curF, batchCopy, delayRef.current);
                           }
                         }, 8);
                       }

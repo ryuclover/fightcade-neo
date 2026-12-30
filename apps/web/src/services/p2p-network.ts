@@ -785,7 +785,8 @@ export class P2PRoomSession {
   public onGgpoPacket?: (
     remoteAckFrame: number,
     remoteCurrentFrame: number,
-    entries: Array<[number, number]>
+    entries: Array<[number, number]>,
+    sharedDelay: number
   ) => void;
   public onLockstepReady?: (role: 'p1' | 'p2') => void;
   public onUdpChannelState?: (active: boolean) => void;
@@ -1399,13 +1400,14 @@ export class P2PRoomSession {
             off += 6;
             this.onLockstepInput?.(frame, mask);
           }
-        } else if (type === 3 && ev.data.byteLength >= 10) {
-          // GGPO-style binary UDP packet: [type=3][count][ackFrame:u32][senderFrame:u32][frame:u32,mask:u16]*
+        } else if (type === 3 && ev.data.byteLength >= 11) {
+          // GGPO-style binary UDP packet: [type=3][count][ackFrame:u32][senderFrame:u32][sharedDelay:u8][frame:u32,mask:u16]*
           const count = view.getUint8(1);
           const remoteAckFrame = view.getUint32(2, true);
           const remoteCurrentFrame = view.getUint32(6, true);
+          const sharedDelay = view.getUint8(10);
           const entries: Array<[number, number]> = [];
-          let off = 10;
+          let off = 11;
           for (let i = 0; i < count && off + 6 <= ev.data.byteLength; i++) {
             const frame = view.getUint32(off, true);
             const mask = view.getUint16(off + 4, true);
@@ -1413,7 +1415,7 @@ export class P2PRoomSession {
             entries.push([frame, mask]);
             this.onLockstepInput?.(frame, mask);
           }
-          this.onGgpoPacket?.(remoteAckFrame, remoteCurrentFrame, entries);
+          this.onGgpoPacket?.(remoteAckFrame, remoteCurrentFrame, entries, sharedDelay);
         }
       };
       this.udpChannels.set(peerId, dc);
@@ -1770,20 +1772,22 @@ export class P2PRoomSession {
   public sendGgpoInputBatch(
     ackFrame: number,
     senderCurrentFrame: number,
-    entries: Array<[number, number]>
+    entries: Array<[number, number]>,
+    sharedDelay = 4
   ): void {
     const count = Math.min(24, entries.length);
-    const buf = new ArrayBuffer(10 + count * 6);
+    const buf = new ArrayBuffer(11 + count * 6);
     const view = new DataView(buf);
     view.setUint8(0, 3);
     view.setUint8(1, count);
     view.setUint32(2, Math.max(0, ackFrame) >>> 0, true);
     view.setUint32(6, Math.max(0, senderCurrentFrame) >>> 0, true);
+    view.setUint8(10, Math.max(2, Math.min(10, sharedDelay)));
     const startIdx = Math.max(0, entries.length - count);
     for (let i = 0; i < count; i++) {
       const [frame, mask] = entries[startIdx + i];
-      view.setUint32(10 + i * 6, frame >>> 0, true);
-      view.setUint16(14 + i * 6, mask & 0xffff, true);
+      view.setUint32(11 + i * 6, frame >>> 0, true);
+      view.setUint16(15 + i * 6, mask & 0xffff, true);
     }
     if (!this.broadcastUdpBinary(buf) && count > 0) {
       void this.lsInAction?.send(entries.slice(startIdx)).catch(() => {});

@@ -594,19 +594,24 @@ export class NostalgistWasmCore {
   }
 
   /**
-   * Stops Emscripten's automatic rAF main loop so our Lockstep P2P engine can drive frames
-   * deterministically one-by-one via stepOneFrame().
+   * Enters RetroArch-native deterministic lockstep: resets the arcade board to exact Frame 0
+   * and pauses via RetroArch's native _cmd_pause (keeps WebGL rAF & audio alive, unlike pauseMainLoop!).
    */
-  public enterLockstepMode(): boolean {
+  public enterDeterministicLockstep(): boolean {
     if (!this.instance) return false;
     try {
-      const ems = this.instance.getEmscripten() as unknown as {
-        Browser?: { mainLoop?: { func?: () => void } };
-        Module?: { pauseMainLoop?: () => void };
+      const mod = this.instance.getEmscriptenModule() as unknown as {
+        _cmd_reset?: () => void;
+        _cmd_pause?: () => void;
+        EmscriptenSendCommand?: (cmd: string) => void;
       };
-      if (typeof ems?.Browser?.mainLoop?.func !== 'function') return false;
-      ems.Module?.pauseMainLoop?.();
+      if (typeof mod._cmd_reset === 'function') mod._cmd_reset();
+      else this.instance.sendCommand('RESET');
+      if (typeof mod._cmd_pause === 'function') mod._cmd_pause();
+      else this.instance.sendCommand('PAUSE_TOGGLE');
       this.lockstepActive = true;
+      this.lastP1Mask = 0;
+      this.lastP2Mask = 0;
       return true;
     } catch {
       return false;
@@ -614,21 +619,37 @@ export class NostalgistWasmCore {
   }
 
   /**
-   * Advances the RetroArch/FBNeo Emscripten main loop by exactly 1 frame.
+   * Advances RetroArch/FBNeo by EXACTLY 1 deterministic frame via native FRAMEADVANCE command.
    */
-  public stepOneFrame(): boolean {
+  public stepOneDeterministicFrame(): boolean {
     if (!this.instance) return false;
     try {
-      const ems = this.instance.getEmscripten() as unknown as {
-        Browser?: { mainLoop?: { func?: () => void } };
+      const mod = this.instance.getEmscriptenModule() as unknown as {
+        EmscriptenSendCommand?: (cmd: string) => void;
       };
-      const fn = ems?.Browser?.mainLoop?.func;
-      if (typeof fn !== 'function') return false;
-      fn();
+      if (typeof mod.EmscriptenSendCommand === 'function') {
+        mod.EmscriptenSendCommand('FRAMEADVANCE');
+        return true;
+      }
+      this.instance.sendCommand('FRAMEADVANCE');
       return true;
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Stops Emscripten's automatic rAF main loop (legacy helper).
+   */
+  public enterLockstepMode(): boolean {
+    return this.enterDeterministicLockstep();
+  }
+
+  /**
+   * Advances the RetroArch/FBNeo core by 1 frame (legacy alias).
+   */
+  public stepOneFrame(): boolean {
+    return this.stepOneDeterministicFrame();
   }
 
   public isRunning(): boolean {
