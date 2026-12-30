@@ -35,13 +35,36 @@ jobs:
           emmake make platform=emscripten -j$(nproc)
           ls -lh fbneo_libretro_emscripten.bc
 
-      - name: Link custom GGPO Rollback WASM core (bridge.cpp + libfbneo.a)
+      - name: Link custom GGPO Rollback WASM core (bridge.cpp + libfbneo.a + libretro-common)
         run: |
-          mkdir -p dist-core
+          mkdir -p dist-core /tmp/lr_objs
+          LR_DIR=/tmp/FBNeo/src/burner/libretro/libretro-common
+          LR_OBJS=""
+          for f in \
+            streams/file_stream.c \
+            streams/file_stream_transforms.c \
+            file/file_path.c \
+            file/file_path_io.c \
+            file/retro_dirent.c \
+            vfs/vfs_implementation.c \
+            string/stdstring.c \
+            compat/compat_strl.c \
+            compat/compat_strcasestr.c \
+            compat/fopen_utf8.c \
+            encodings/encoding_utf.c \
+            time/rtime.c; do
+            if [ -f "$LR_DIR/$f" ]; then
+              OUT="/tmp/lr_objs/$(basename "$f" .c).o"
+              emcc -O3 -I"$LR_DIR/include" -c "$LR_DIR/$f" -o "$OUT"
+              LR_OBJS="$LR_OBJS $OUT"
+            fi
+          done
           cp /tmp/FBNeo/src/burner/libretro/fbneo_libretro_emscripten.bc /tmp/libfbneo.a
           em++ -O3 \
             cores/fbneo-wasm/bridge.cpp \
             /tmp/libfbneo.a \
+            $LR_OBJS \
+            -Wl,--allow-multiple-definition \
             -o dist-core/fbneo_ggpo.js \
             -s USE_ZLIB=1 \
             -s MODULARIZE=1 \
