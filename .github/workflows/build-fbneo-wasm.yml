@@ -1,0 +1,74 @@
+name: Build Custom FBNeo GGPO WASM Core
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'cores/fbneo-wasm/**'
+      - '.github/workflows/build-fbneo-wasm.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build-fbneo-ggpo-wasm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout Fightcade Neo
+        uses: actions/checkout@v4
+
+      - name: Setup Emscripten SDK (emsdk)
+        uses: mymindstorm/setup-emsdk@v14
+        with:
+          version: '3.1.64'
+          actions-cache-folder: 'emsdk-cache'
+
+      - name: Clone libretro/FBNeo (shallow)
+        run: |
+          git clone --depth 1 https://github.com/libretro/FBNeo.git /tmp/FBNeo
+
+      - name: Compile FBNeo Libretro static bitcode (Emscripten)
+        run: |
+          cd /tmp/FBNeo/src/burner/libretro
+          emmake make platform=emscripten -j$(nproc)
+          ls -lh fbneo_libretro_emscripten.bc
+
+      - name: Link custom GGPO Rollback WASM core (bridge.cpp + fbneo_libretro_emscripten.bc)
+        run: |
+          mkdir -p dist-core
+          em++ -O3 \
+            cores/fbneo-wasm/bridge.cpp \
+            /tmp/FBNeo/src/burner/libretro/fbneo_libretro_emscripten.bc \
+            -o dist-core/fbneo_ggpo.js \
+            -s MODULARIZE=1 \
+            -s EXPORT_ES6=1 \
+            -s EXPORT_NAME="createFBNeoGGPO" \
+            -s ENVIRONMENT="web" \
+            -s FORCE_FILESYSTEM=1 \
+            -s ALLOW_MEMORY_GROWTH=1 \
+            -s INITIAL_MEMORY=268435456 \
+            -s MAXIMUM_MEMORY=1073741824 \
+            -s STACK_SIZE=8388608 \
+            -s EXPORTED_RUNTIME_METHODS='["FS","cwrap","HEAPU8","HEAPU32","HEAP16","stringToUTF8","lengthBytesUTF8"]' \
+            -s EXPORTED_FUNCTIONS='["_malloc","_free","_fc_init","_fc_load_game","_fc_reset","_fc_set_input","_fc_run_frame","_fc_get_video_ptr","_fc_get_video_width","_fc_get_video_height","_fc_get_audio_ptr","_fc_get_audio_frames","_fc_get_sample_rate","_fc_get_fps","_fc_state_size","_fc_save_slot","_fc_load_slot","_fc_slot_checksum","_fc_unload"]'
+          ls -lh dist-core/
+
+      - name: Upload WASM Core Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fbneo-ggpo-wasm
+          path: dist-core/
+
+      - name: Publish to GitHub Release (fbneo-wasm-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: fbneo-wasm-latest
+          name: Custom FBNeo GGPO WASM Core
+          body: |
+            Custom Emscripten WebAssembly build of **FinalBurn Neo (FBNeo)** with synchronous `retro_run()`, in-WASM 12-slot rollback state ring buffer (`fc_save_slot` / `fc_load_slot`), and deterministic FNV-1a state checksums for **Fightcade Neo**.
+          files: |
+            dist-core/fbneo_ggpo.js
+            dist-core/fbneo_ggpo.wasm
+          make_latest: true
