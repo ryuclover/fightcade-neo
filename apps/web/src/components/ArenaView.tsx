@@ -131,6 +131,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const [relayPeersCount, setRelayPeersCount] = useState(0);
   const [udpActive, setUdpActive] = useState(false);
+  const [syncCount, setSyncCount] = useState(0);
+  const manualSyncRef = useRef<(() => void) | null>(null);
   const [rtcTelemetry, setRtcTelemetry] = useState<LiveRtcTelemetry | null>(null);
   const [usingWasm, setUsingWasm] = useState(false);
   const [statusBanner, setStatusBanner] = useState<string>('Inicializando engine 60 FPS...');
@@ -734,6 +736,50 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               let accumulator = 0;
               let fpsFrames = 0;
               let fpsTimer = lastTime;
+              let idleFrames = 0;
+              let lastSyncTs = performance.now();
+              let syncInFlight = false;
+
+              const triggerStateSync = async (reason: string) => {
+                if (cancelled || localRole !== 'p1' || syncInFlight || pausedRef.current || !remoteReady) return;
+                syncInFlight = true;
+                try {
+                  const bytes = await wasm.saveState();
+                  if (cancelled) return;
+                  const ok = await p2pRoom.sendSyncState(bytes, currentFrame);
+                  if (ok && !cancelled) {
+                    lastSyncTs = performance.now();
+                    setSyncCount((c) => c + 1);
+                    if (reason === 'manual' || reason === 'initial') {
+                      pushLog('info', 'netplay', `Auto-Sync (${reason}): estado ${(bytes.byteLength / (1024 * 1024)).toFixed(1)} MB sincronizado no frame #${currentFrame}.`);
+                    }
+                  }
+                } catch {
+                  // ignore transient saveState error during core boot
+                } finally {
+                  syncInFlight = false;
+                }
+              };
+
+              manualSyncRef.current = () => {
+                void triggerStateSync('manual');
+              };
+
+              // P2 receives Save State snapshots from P1 and loads them seamlessly to stay 100% in sync!
+              p2pRoom.onSyncStateReceived = (bytes, frame) => {
+                if (cancelled || localRole === 'p1') return;
+                void wasm
+                  .loadState(bytes)
+                  .then(() => {
+                    if (cancelled) return;
+                    currentFrame = frame;
+                    p1Inputs.clear();
+                    p2Inputs.clear();
+                    nextSendFrame = frame + Math.max(2, delayRef.current);
+                    setSyncCount((c) => c + 1);
+                  })
+                  .catch(() => {});
+              };
 
               setUdpActive(p2pRoom.hasOpenUdpChannel());
               p2pRoom.onUdpChannelState = (ok) => setUdpActive(ok);
@@ -752,8 +798,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   remoteReady = true;
                   p2pRoom.sendLockstepReady(localRole);
                   setStatusBanner(
-                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Zero-Lag`
+                    `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Auto-Sync Ativo`
                   );
+                  // Initial state sync right after both emulators finish booting (prevents P1/P2 menu drift!)
+                  if (localRole === 'p1') {
+                    setTimeout(() => void triggerStateSync('initial'), 1500);
+                    setTimeout(() => void triggerStateSync('initial'), 4500);
+                  }
                 }
               };
 
@@ -816,6 +867,21 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     p2Inputs.delete(currentFrame);
                     currentFrame++;
                     fpsFrames++;
+
+                    // Track natural idle gaps (character select, VS screen, KO, round transitions)
+                    if (p1Mask === 0 && p2Mask === 0) idleFrames++;
+                    else idleFrames = 0;
+                  }
+
+                  // Continuous Auto-Sync (P1 -> P2):
+                  // 1) Fast sync during idle/menu/round gaps (>= 0.75s idle & >= 4s since last sync)
+                  // 2) Guaranteed periodic sync every 10s so drift NEVER accumulates!
+                  if (localRole === 'p1' && remoteReady && !syncInFlight) {
+                    const sinceLast = now - lastSyncTs;
+                    if ((idleFrames >= 45 && sinceLast >= 4000) || sinceLast >= 10000) {
+                      idleFrames = 0;
+                      void triggerStateSync('auto');
+                    }
                   }
                 } else {
                   accumulator = 0;
@@ -836,9 +902,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 cancelAnimationFrame(lsRaf);
                 clearInterval(readyPing);
                 clearInterval(rttTimer);
+                manualSyncRef.current = null;
                 p2pRoom.onLockstepInput = undefined;
                 p2pRoom.onLockstepReady = undefined;
                 p2pRoom.onUdpChannelState = undefined;
+                p2pRoom.onSyncStateReceived = undefined;
                 p2pRoom.onRomRequested = undefined;
                 p2pRoom.onRomReceiveProgress = undefined;
                 p2pRoom.onRomReceived = undefined;
@@ -1225,6 +1293,27 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 </div>
               )}
             </div>
+          )}
+
+          {isWasmLockstep && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ borderColor: 'rgba(34, 197, 94, 0.45)', color: '#86efac' }}
+              title={
+                session.localRole === 'p1'
+                  ? 'Auto-Sync ativo (a cada pausa/10s). Clique para forçar ressincronização imediata!'
+                  : 'Auto-Sync ativo — recebendo sincronização automática do P1'
+              }
+              onClick={() => {
+                if (session.localRole === 'p1') {
+                  manualSyncRef.current?.();
+                  setStatusBanner('Sincronizando estado do jogo com o oponente...');
+                }
+              }}
+            >
+              ⚡ Auto-Sync {syncCount > 0 ? `(${syncCount})` : 'ON'}
+            </button>
           )}
 
           {isHostStreamHost && session.p2pRoom && (

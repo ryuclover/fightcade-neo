@@ -749,6 +749,7 @@ export class P2PRoomSession {
   private streamQuality: StreamQualityPreset = 'low-latency';
   private readonly udpChannels = new Map<string, RTCDataChannel>();
   private readonly romChannels = new Map<string, RTCDataChannel>();
+  private fastChannelBusy = false;
 
   private stateAction: MessageAction<RoomState> | null = null;
   private cmdAction: MessageAction<Record<string, unknown>> | null = null;
@@ -761,6 +762,7 @@ export class P2PRoomSession {
   private lsReadyAction: MessageAction<{ role: 'p1' | 'p2' }> | null = null;
   private pauseAction: MessageAction<{ paused: boolean; by: string }> | null = null;
   private resetAction: MessageAction<{ by: string }> | null = null;
+  private syncStateAction: MessageAction<Blob> | null = null;
   private rankedResultAction: MessageAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }> | null = null;
 
   public onStateChange?: (room: RoomState) => void;
@@ -783,6 +785,7 @@ export class P2PRoomSession {
   public onUdpChannelState?: (active: boolean) => void;
   public onRemotePauseState?: (paused: boolean, byNickname: string) => void;
   public onRemoteRestartMatch?: (byNickname: string) => void;
+  public onSyncStateReceived?: (stateBytes: Uint8Array, frame: number) => void;
   public onRankedResult?: (payload: { winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }) => void;
 
   public open(opts: {
@@ -814,6 +817,7 @@ export class P2PRoomSession {
     const lsReadyAction = room.makeAction<{ role: 'p1' | 'p2' }>('lsrdy');
     const pauseAction = room.makeAction<{ paused: boolean; by: string }>('rpause');
     const resetAction = room.makeAction<{ by: string }>('rreset');
+    const syncStateAction = room.makeAction<Blob>('rsync');
     const rankedResultAction = room.makeAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }>('rkres');
 
     this.stateAction = stateAction;
@@ -827,6 +831,7 @@ export class P2PRoomSession {
     this.lsReadyAction = lsReadyAction;
     this.pauseAction = pauseAction;
     this.resetAction = resetAction;
+    this.syncStateAction = syncStateAction;
     this.rankedResultAction = rankedResultAction;
 
     const peerIdToMemberId = new Map<string, string>();
@@ -952,6 +957,14 @@ export class P2PRoomSession {
 
     resetAction.onMessage(({ by }) => {
       this.onRemoteRestartMatch?.(by);
+    });
+
+    syncStateAction.onMessage((data, { metadata }) => {
+      const meta = (metadata ?? {}) as { frame?: number };
+      const blob = data instanceof Blob ? data : new Blob([data as BlobPart]);
+      void blob.arrayBuffer().then((ab) => {
+        this.onSyncStateReceived?.(new Uint8Array(ab), Number(meta.frame ?? 0));
+      });
     });
 
     rankedResultAction.onMessage((payload) => {
@@ -1399,7 +1412,9 @@ export class P2PRoomSession {
       dc.binaryType = 'arraybuffer';
       dc.bufferedAmountLowThreshold = 256 * 1024;
 
+      let rxKind: 'rom' | 'state' = 'rom';
       let rxFileName = 'rom.zip';
+      let rxFrame = 0;
       let rxTotal = 0;
       let rxReceived = 0;
       let rxStartTs = 0;
@@ -1413,8 +1428,14 @@ export class P2PRoomSession {
       dc.onmessage = (ev) => {
         if (typeof ev.data === 'string') {
           try {
-            const meta = JSON.parse(ev.data) as { type?: string; fileName?: string; size?: number };
+            const meta = JSON.parse(ev.data) as {
+              type?: string;
+              fileName?: string;
+              size?: number;
+              frame?: number;
+            };
             if (meta.type === 'start') {
+              rxKind = 'rom';
               rxFileName = String(meta.fileName ?? 'rom.zip');
               rxTotal = Number(meta.size ?? 0);
               rxReceived = 0;
@@ -1427,6 +1448,18 @@ export class P2PRoomSession {
               rxChunks = [];
               this.onRomReceiveProgress?.(100, rxFileName, rxTotal, undefined, 0);
               this.onRomReceived?.(rxFileName, blob);
+            } else if (meta.type === 'state_start') {
+              rxKind = 'state';
+              rxFrame = Number(meta.frame ?? 0);
+              rxTotal = Number(meta.size ?? 0);
+              rxReceived = 0;
+              rxChunks = [];
+            } else if (meta.type === 'state_end') {
+              const blob = new Blob(rxChunks, { type: 'application/octet-stream' });
+              rxChunks = [];
+              void blob.arrayBuffer().then((ab) => {
+                this.onSyncStateReceived?.(new Uint8Array(ab), rxFrame);
+              });
             }
           } catch {
             // ignore malformed control frame
@@ -1436,15 +1469,17 @@ export class P2PRoomSession {
         if (ev.data instanceof ArrayBuffer) {
           rxChunks.push(ev.data);
           rxReceived += ev.data.byteLength;
-          const now = performance.now();
-          if (now - rxLastEmit >= 120 || (rxTotal > 0 && rxReceived >= rxTotal)) {
-            rxLastEmit = now;
-            const elapsedSec = Math.max(0.05, (now - rxStartTs) / 1000);
-            const speedMBps = rxReceived / (1024 * 1024) / elapsedSec;
-            const pct = rxTotal > 0 ? Math.min(99, Math.round((rxReceived / rxTotal) * 100)) : 50;
-            const remainingBytes = Math.max(0, rxTotal - rxReceived);
-            const etaSec = speedMBps > 0.05 ? Math.ceil(remainingBytes / (1024 * 1024) / speedMBps) : undefined;
-            this.onRomReceiveProgress?.(pct, rxFileName, rxTotal, speedMBps, etaSec);
+          if (rxKind === 'rom') {
+            const now = performance.now();
+            if (now - rxLastEmit >= 120 || (rxTotal > 0 && rxReceived >= rxTotal)) {
+              rxLastEmit = now;
+              const elapsedSec = Math.max(0.05, (now - rxStartTs) / 1000);
+              const speedMBps = rxReceived / (1024 * 1024) / elapsedSec;
+              const pct = rxTotal > 0 ? Math.min(99, Math.round((rxReceived / rxTotal) * 100)) : 50;
+              const remainingBytes = Math.max(0, rxTotal - rxReceived);
+              const etaSec = speedMBps > 0.05 ? Math.ceil(remainingBytes / (1024 * 1024) / speedMBps) : undefined;
+              this.onRomReceiveProgress?.(pct, rxFileName, rxTotal, speedMBps, etaSec);
+            }
           }
         }
       };
@@ -1503,46 +1538,51 @@ export class P2PRoomSession {
     onProgress?: (percent: number, speedMBps?: number, etaSec?: number) => void
   ): Promise<void> {
     const fastDc = this.romChannels.get(targetPeerId);
-    if (fastDc && fastDc.readyState === 'open') {
-      const buf = await blob.arrayBuffer();
-      const total = buf.byteLength;
-      const CHUNK = 64 * 1024;
-      const HIGH_WATER = 1024 * 1024;
-      const startTs = performance.now();
-      let lastEmit = 0;
+    if (fastDc && fastDc.readyState === 'open' && !this.fastChannelBusy) {
+      this.fastChannelBusy = true;
+      try {
+        const buf = await blob.arrayBuffer();
+        const total = buf.byteLength;
+        const CHUNK = 64 * 1024;
+        const HIGH_WATER = 1024 * 1024;
+        const startTs = performance.now();
+        let lastEmit = 0;
 
-      fastDc.send(JSON.stringify({ type: 'start', fileName, size: total }));
-      for (let offset = 0; offset < total; offset += CHUNK) {
-        if (fastDc.readyState !== 'open') {
-          throw new Error('Conexão P2P fechada durante envio da ROM.');
+        fastDc.send(JSON.stringify({ type: 'start', fileName, size: total }));
+        for (let offset = 0; offset < total; offset += CHUNK) {
+          if (fastDc.readyState !== 'open') {
+            throw new Error('Conexão P2P fechada durante envio da ROM.');
+          }
+          if (fastDc.bufferedAmount > HIGH_WATER) {
+            await new Promise<void>((resolve) => {
+              const onLow = () => {
+                fastDc.removeEventListener('bufferedamountlow', onLow);
+                resolve();
+              };
+              fastDc.addEventListener('bufferedamountlow', onLow);
+              setTimeout(() => {
+                fastDc.removeEventListener('bufferedamountlow', onLow);
+                resolve();
+              }, 200);
+            });
+          }
+          fastDc.send(buf.slice(offset, Math.min(total, offset + CHUNK)));
+          const sent = Math.min(total, offset + CHUNK);
+          const now = performance.now();
+          if (now - lastEmit >= 120 || sent >= total) {
+            lastEmit = now;
+            const elapsedSec = Math.max(0.05, (now - startTs) / 1000);
+            const speedMBps = sent / (1024 * 1024) / elapsedSec;
+            const pct = Math.min(100, Math.round((sent / total) * 100));
+            const etaSec = speedMBps > 0.05 ? Math.ceil((total - sent) / (1024 * 1024) / speedMBps) : undefined;
+            onProgress?.(pct, speedMBps, etaSec);
+          }
         }
-        if (fastDc.bufferedAmount > HIGH_WATER) {
-          await new Promise<void>((resolve) => {
-            const onLow = () => {
-              fastDc.removeEventListener('bufferedamountlow', onLow);
-              resolve();
-            };
-            fastDc.addEventListener('bufferedamountlow', onLow);
-            setTimeout(() => {
-              fastDc.removeEventListener('bufferedamountlow', onLow);
-              resolve();
-            }, 200);
-          });
-        }
-        fastDc.send(buf.slice(offset, Math.min(total, offset + CHUNK)));
-        const sent = Math.min(total, offset + CHUNK);
-        const now = performance.now();
-        if (now - lastEmit >= 120 || sent >= total) {
-          lastEmit = now;
-          const elapsedSec = Math.max(0.05, (now - startTs) / 1000);
-          const speedMBps = sent / (1024 * 1024) / elapsedSec;
-          const pct = Math.min(100, Math.round((sent / total) * 100));
-          const etaSec = speedMBps > 0.05 ? Math.ceil((total - sent) / (1024 * 1024) / speedMBps) : undefined;
-          onProgress?.(pct, speedMBps, etaSec);
-        }
+        fastDc.send(JSON.stringify({ type: 'end' }));
+        return;
+      } finally {
+        this.fastChannelBusy = false;
       }
-      fastDc.send(JSON.stringify({ type: 'end' }));
-      return;
     }
 
     if (!this.romBinAction) return;
@@ -1570,6 +1610,62 @@ export class P2PRoomSession {
 
   public sendRestartMatch(byNickname: string): void {
     void this.resetAction?.send({ by: byNickname }).catch(() => {});
+  }
+
+  /**
+   * Streams an emulator Save State snapshot over the 64KB fast WebRTC channel so P2 stays
+   * bit-exact with P1 (eliminating desync / "fighting a bot" drift during Netplay P2P).
+   */
+  public async sendSyncState(stateBytes: Uint8Array, frame: number): Promise<boolean> {
+    if (this.fastChannelBusy) return false;
+    const openChannels = Array.from(this.romChannels.values()).filter((dc) => dc.readyState === 'open');
+    if (openChannels.length > 0) {
+      this.fastChannelBusy = true;
+      try {
+        const total = stateBytes.byteLength;
+        const CHUNK = 64 * 1024;
+        const HIGH_WATER = 1024 * 1024;
+        const header = JSON.stringify({ type: 'state_start', frame, size: total });
+        const footer = JSON.stringify({ type: 'state_end' });
+        for (const dc of openChannels) {
+          dc.send(header);
+          for (let offset = 0; offset < total; offset += CHUNK) {
+            if (dc.readyState !== 'open') break;
+            if (dc.bufferedAmount > HIGH_WATER) {
+              await new Promise<void>((resolve) => {
+                const onLow = () => {
+                  dc.removeEventListener('bufferedamountlow', onLow);
+                  resolve();
+                };
+                dc.addEventListener('bufferedamountlow', onLow);
+                setTimeout(() => {
+                  dc.removeEventListener('bufferedamountlow', onLow);
+                  resolve();
+                }, 150);
+              });
+            }
+            const slice = stateBytes.subarray(offset, Math.min(total, offset + CHUNK));
+            const copy = new Uint8Array(slice.byteLength);
+            copy.set(slice);
+            dc.send(copy.buffer);
+          }
+          if (dc.readyState === 'open') dc.send(footer);
+        }
+        return true;
+      } finally {
+        this.fastChannelBusy = false;
+      }
+    }
+
+    if (this.syncStateAction) {
+      const copy = new Uint8Array(stateBytes.byteLength);
+      copy.set(stateBytes);
+      await this.syncStateAction
+        .send(new Blob([copy.buffer], { type: 'application/octet-stream' }), { metadata: { frame } })
+        .catch(() => {});
+      return true;
+    }
+    return false;
   }
 
   public broadcastRankedResult(payload: {
