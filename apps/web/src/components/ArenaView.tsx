@@ -786,6 +786,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
               const STEP_MS = 1000 / 60;
               let lsRaf = 0;
+              let stallTicks = 0;
               const lsLoop = (now: number) => {
                 if (cancelled) return;
                 const dt = Math.min(50, now - lastTime);
@@ -797,19 +798,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     accumulator -= STEP_MS;
                     const activeDelay = Math.max(2, delayRef.current);
 
-                    // Fill & send local inputs up to (currentFrame + activeDelay) with 8-frame UDP redundancy
+                    // Fill & send local inputs up to (currentFrame + activeDelay) with 12-frame redundancy
                     while (nextSendFrame <= currentFrame + activeDelay) {
                       const localMask = inputMgr.poll();
                       if (localRole === 'p1') p1Inputs.set(nextSendFrame, localMask);
                       else p2Inputs.set(nextSendFrame, localMask);
                       recentLocal.push([nextSendFrame, localMask]);
-                      if (recentLocal.length > 8) recentLocal.shift();
+                      if (recentLocal.length > 12) recentLocal.shift();
                       p2pRoom.sendLockstepBatch([...recentLocal]);
                       nextSendFrame++;
                     }
 
                     // Advance exactly 1 frame when BOTH P1 and P2 inputs for currentFrame are available
                     if (p1Inputs.has(currentFrame) && p2Inputs.has(currentFrame)) {
+                      stallTicks = 0;
                       wasm.setPlayer1InputMask(p1Inputs.get(currentFrame)!);
                       wasm.setPlayer2InputMask(p2Inputs.get(currentFrame)!);
                       wasm.stepOneFrame();
@@ -818,9 +820,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       currentFrame++;
                       fpsFrames++;
                     } else {
-                      // Re-send our last 4 frames immediately to recover from any dropped UDP/WebRTC packet
-                      if (recentLocal.length > 0) {
-                        p2pRoom.sendLockstepBatch([...recentLocal]);
+                      // Re-send recent frames; escalate to reliable channel if stalled > 6 ticks
+                      stallTicks++;
+                      if (recentLocal.length > 0 && stallTicks % 2 === 0) {
+                        p2pRoom.sendLockstepBatch([...recentLocal], stallTicks >= 6);
                       }
                       accumulator = 0;
                       break;

@@ -1633,9 +1633,13 @@ export class P2PRoomSession {
     }
   }
 
-  public sendLockstepBatch(entries: Array<[number, number]>): void {
-    const count = Math.min(8, entries.length);
+  public sendLockstepBatch(entries: Array<[number, number]>, forceReliable = false): void {
+    const count = Math.min(12, entries.length);
     if (count === 0) return;
+    if (forceReliable) {
+      void this.lsInAction?.send(entries).catch(() => {});
+      return;
+    }
     const buf = new ArrayBuffer(2 + count * 6);
     const view = new DataView(buf);
     view.setUint8(0, 2);

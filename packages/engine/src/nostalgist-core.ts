@@ -346,18 +346,18 @@ export class NostalgistWasmCore {
     const kb = options.inputProfile?.keyboard;
     const p1VirtualBindings: Record<string, string | boolean> = {
       input_autodetect_enable: false,
-      input_player1_up: 'leftbracket',
-      input_player1_down: 'rightbracket',
-      input_player1_left: 'minus',
-      input_player1_right: 'equals',
-      input_player1_y: 'comma',
-      input_player1_x: 'period',
-      input_player1_l: 'slash',
-      input_player1_b: 'semicolon',
-      input_player1_a: 'quote',
-      input_player1_r: 'backquote',
-      input_player1_start: 'insert',
-      input_player1_select: 'del',
+      input_player1_up: 'up',
+      input_player1_down: 'down',
+      input_player1_left: 'left',
+      input_player1_right: 'right',
+      input_player1_y: 'z',
+      input_player1_x: 'x',
+      input_player1_l: 'c',
+      input_player1_b: 'v',
+      input_player1_a: 'b',
+      input_player1_r: 'n',
+      input_player1_start: 'm',
+      input_player1_select: 'tab',
     };
     const p1DirectBindings: Record<string, string | boolean> = kb
       ? {
