@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { ChatMessage, GameCatalogEntry, RoomState } from '@fightcade-neo/shared';
+import { preloadWasmCore } from '@fightcade-neo/engine';
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -99,6 +100,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [chat.length, p1?.id, p2?.id]);
+
+  // Preload & cache the game's WASM core in the background while players get ready in the room
+  useEffect(() => {
+    if (game.core && game.core !== 'neofighter') {
+      void preloadWasmCore(game.core);
+    }
+  }, [game.core]);
 
   const copyLink = async () => {
     try {

@@ -2,6 +2,206 @@ import { Nostalgist } from 'nostalgist';
 import { InputBit, type EmulatorCoreId } from '@fightcade-neo/shared';
 import type { InputProfile } from './input-manager.js';
 
+const CORE_CACHE_NAME = 'fightcade-neo-wasm-cores-v1';
+const CORE_CDN_BASE = 'https://cdn.jsdelivr.net/gh/arianrhodsandlot/retroarch-emscripten-build@v1.22.2/retroarch';
+
+interface ResolvedCoreFiles {
+  name: string;
+  js: File;
+  wasm: File;
+  fromCache: boolean;
+}
+
+const inFlightCoreLoads = new Map<string, Promise<ResolvedCoreFiles | null>>();
+
+async function inflateRaw(compressed: Uint8Array): Promise<Uint8Array> {
+  const ds = new DecompressionStream('deflate-raw');
+  const writer = ds.writable.getWriter();
+  const copy = new Uint8Array(compressed.byteLength);
+  copy.set(compressed);
+  void writer.write(copy).then(() => writer.close());
+  const ab = await new Response(ds.readable).arrayBuffer();
+  return new Uint8Array(ab);
+}
+
+/**
+ * Minimal zero-dependency ZIP extractor for RetroArch Emscripten core bundles (.js + .wasm).
+ */
+async function extractCoreZipEntries(zipBytes: Uint8Array): Promise<{ js: Blob; wasm: Blob } | null> {
+  const view = new DataView(zipBytes.buffer, zipBytes.byteOffset, zipBytes.byteLength);
+  // Locate End of Central Directory (PK\x05\x06)
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, zipBytes.byteLength - 65557);
+  for (let i = zipBytes.byteLength - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset < 0) return null;
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  const cdOffset = view.getUint32(eocdOffset + 16, true);
+  const decoder = new TextDecoder();
+
+  let jsBlob: Blob | null = null;
+  let wasmBlob: Blob | null = null;
+  let ptr = cdOffset;
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (ptr + 46 > zipBytes.byteLength || view.getUint32(ptr, true) !== 0x02014b50) break;
+    const method = view.getUint16(ptr + 10, true);
+    const compSize = view.getUint32(ptr + 20, true);
+    const nameLen = view.getUint16(ptr + 28, true);
+    const extraLen = view.getUint16(ptr + 30, true);
+    const commentLen = view.getUint16(ptr + 32, true);
+    const localHeaderOffset = view.getUint32(ptr + 42, true);
+    const fileName = decoder.decode(zipBytes.subarray(ptr + 46, ptr + 46 + nameLen));
+    ptr += 46 + nameLen + extraLen + commentLen;
+
+    const isJs = fileName.endsWith('_libretro.js');
+    const isWasm = fileName.endsWith('_libretro.wasm');
+    if (!isJs && !isWasm) continue;
+
+    if (localHeaderOffset + 30 > zipBytes.byteLength || view.getUint32(localHeaderOffset, true) !== 0x04034b50) {
+      continue;
+    }
+    const localNameLen = view.getUint16(localHeaderOffset + 26, true);
+    const localExtraLen = view.getUint16(localHeaderOffset + 28, true);
+    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const slice = zipBytes.subarray(dataStart, dataStart + compSize);
+
+    let raw: Uint8Array;
+    if (method === 0) {
+      raw = slice;
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      raw = await inflateRaw(slice);
+    } else {
+      return null;
+    }
+    const safeBytes = new Uint8Array(raw.byteLength);
+    safeBytes.set(raw);
+    if (isJs) jsBlob = new Blob([safeBytes.buffer], { type: 'application/javascript' });
+    if (isWasm) wasmBlob = new Blob([safeBytes.buffer], { type: 'application/wasm' });
+  }
+
+  if (!jsBlob || !wasmBlob) return null;
+  return { js: jsBlob, wasm: wasmBlob };
+}
+
+async function fetchAndCacheWasmCore(
+  core: string,
+  onProgress?: (percent: number, stage: string) => void
+): Promise<ResolvedCoreFiles | null> {
+  const jsCacheKey = `https://fightcade-neo.local/wasm-core/${core}_libretro.js`;
+  const wasmCacheKey = `https://fightcade-neo.local/wasm-core/${core}_libretro.wasm`;
+
+  // 1. Instant local Cache API lookup (survives Ctrl+F5 & browser restarts!)
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(CORE_CACHE_NAME);
+      const [cachedJs, cachedWasm] = await Promise.all([cache.match(jsCacheKey), cache.match(wasmCacheKey)]);
+      if (cachedJs && cachedWasm) {
+        onProgress?.(68, `Core WASM "${core}" carregado do cache local!`);
+        const [jsBlob, wasmBlob] = await Promise.all([cachedJs.blob(), cachedWasm.blob()]);
+        return {
+          name: core,
+          js: new File([jsBlob], `${core}_libretro.js`, { type: 'application/javascript' }),
+          wasm: new File([wasmBlob], `${core}_libretro.wasm`, { type: 'application/wasm' }),
+          fromCache: true,
+        };
+      }
+    } catch {
+      // Cache API unavailable (e.g. private mode) — proceed to network
+    }
+  }
+
+  // 2. Download core bundle with real byte-by-byte MB progress
+  const url = `${CORE_CDN_BASE}/${core}_libretro.zip`;
+  onProgress?.(36, `Conectando ao CDN para baixar core "${core}"...`);
+  const resp = await fetch(url);
+  if (!resp.ok) return null;
+
+  const totalBytes = Number(resp.headers.get('content-length') ?? 0);
+  let zipBytes: Uint8Array;
+  if (resp.body) {
+    const reader = resp.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let received = 0;
+    let lastEmit = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        chunks.push(value);
+        received += value.byteLength;
+        const now = performance.now();
+        if (now - lastEmit > 120) {
+          lastEmit = now;
+          const mbRecv = (received / (1024 * 1024)).toFixed(1);
+          if (totalBytes > 0) {
+            const pct = Math.min(1, received / totalBytes);
+            const mbTot = (totalBytes / (1024 * 1024)).toFixed(1);
+            onProgress?.(
+              36 + Math.round(pct * 26),
+              `Baixando core WASM "${core}": ${mbRecv} / ${mbTot} MB (${Math.round(pct * 100)}%)...`
+            );
+          } else {
+            onProgress?.(48, `Baixando core WASM "${core}": ${mbRecv} MB...`);
+          }
+        }
+      }
+    }
+    zipBytes = new Uint8Array(received);
+    let offset = 0;
+    for (const c of chunks) {
+      zipBytes.set(c, offset);
+      offset += c.byteLength;
+    }
+  } else {
+    zipBytes = new Uint8Array(await resp.arrayBuffer());
+  }
+
+  onProgress?.(64, `Extraindo e salvando core WASM "${core}" no cache local...`);
+  const extracted = await extractCoreZipEntries(zipBytes);
+  if (!extracted) return null;
+
+  // 3. Persist extracted .js & .wasm in Cache API so future boots take <1s (even after Ctrl+F5!)
+  if (typeof caches !== 'undefined') {
+    try {
+      const cache = await caches.open(CORE_CACHE_NAME);
+      await Promise.all([
+        cache.put(jsCacheKey, new Response(extracted.js, { headers: { 'Content-Type': 'application/javascript' } })),
+        cache.put(wasmCacheKey, new Response(extracted.wasm, { headers: { 'Content-Type': 'application/wasm' } })),
+      ]);
+    } catch {
+      // ignore quota/private-mode cache errors
+    }
+  }
+
+  onProgress?.(68, `Core WASM "${core}" pronto e salvo em cache!`);
+  return {
+    name: core,
+    js: new File([extracted.js], `${core}_libretro.js`, { type: 'application/javascript' }),
+    wasm: new File([extracted.wasm], `${core}_libretro.wasm`, { type: 'application/wasm' }),
+    fromCache: false,
+  };
+}
+
+/**
+ * Preloads & caches a Libretro WASM core in the background (e.g. while waiting in a Room)
+ * so launching the match is near-instant.
+ */
+export function preloadWasmCore(core: string): Promise<void> {
+  if (!core || core === 'neofighter') return Promise.resolve();
+  if (!inFlightCoreLoads.has(core)) {
+    const p = fetchAndCacheWasmCore(core).catch(() => null);
+    inFlightCoreLoads.set(core, p);
+    void p.finally(() => inFlightCoreLoads.delete(core));
+  }
+  return inFlightCoreLoads.get(core)!.then(() => undefined);
+}
+
 export const P2_BIT_TO_RETROARCH_BUTTON: ReadonlyArray<{ bit: number; button: string }> = [
   { bit: InputBit.UP, button: 'up' },
   { bit: InputBit.DOWN, button: 'down' },
@@ -205,9 +405,30 @@ export class NostalgistWasmCore {
     this.activeCore = options.core;
     let fatalQuitError: string | null = null;
     try {
+      // Load core from permanent Cache API (instant even after Ctrl+F5!) or download with real MB progress
+      let resolvedCore: string | { name: string; js: File; wasm: File } = options.core;
+      try {
+        const cached =
+          inFlightCoreLoads.get(options.core) ??
+          fetchAndCacheWasmCore(options.core, (pct, stg) => progress(pct, stg));
+        const files = await cached;
+        if (files) {
+          resolvedCore = { name: files.name, js: files.js, wasm: files.wasm };
+          emit(
+            'info',
+            'cache',
+            files.fromCache
+              ? `Core "${options.core}" carregado do Cache API local (${((performance.now() - t0) / 1000).toFixed(2)}s).`
+              : `Core "${options.core}" baixado e salvo no Cache API local (${((performance.now() - t0) / 1000).toFixed(1)}s).`
+          );
+        }
+      } catch (cacheErr) {
+        emit('warn', 'cache', `Fallback para loader padrão do Nostalgist: ${String(cacheErr)}`);
+      }
+
       this.instance = await Nostalgist.launch({
         element: options.canvas,
-        core: options.core,
+        core: resolvedCore,
         rom: { fileName: options.romFileName, fileContent: options.romBlob },
         bios: options.biosFiles?.map((b) => ({ fileName: b.fileName, fileContent: b.blob })),
         retroarchConfig: {
