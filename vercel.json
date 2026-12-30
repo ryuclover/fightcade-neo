@@ -19,6 +19,7 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/$1" },
+    { "source": "/cores/:file", "destination": "/api/core?file=:file" },
     { "source": "/r/:code", "destination": "/api/invite?room=:code" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]

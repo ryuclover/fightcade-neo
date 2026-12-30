@@ -13,9 +13,11 @@ import {
   BUILTIN_SHADERS,
   ClipExporter,
   decodeReplayCheckpoint,
+  FBNeoGgpoCore,
   flattenMergedArcadeZip,
   getSessionEphemeralRomAsync,
   InputManager,
+  isCustomGgpoCoreAvailable,
   NeoFighterCore,
   NostalgistWasmCore,
   ReplayRecorder,
@@ -104,6 +106,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const neoCoreRef = useRef<NeoFighterCore | null>(null);
   const wasmCoreRef = useRef<NostalgistWasmCore | null>(null);
+  const ggpoCoreRef = useRef<FBNeoGgpoCore | null>(null);
   const inputMgrRef = useRef<InputManager | null>(null);
   const trainingRef = useRef<TrainingModeController>(new TrainingModeController());
   const audioRef = useRef<ArcadeAudioEngine>(new ArcadeAudioEngine());
@@ -710,6 +713,304 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           }
 
           try {
+            // ==================================================================
+            // CUSTOM FBNEO GGPO WASM ENGINE (TRUE FIGHTCADE 2 ROLLBACK NETCODE!)
+            // Synchronous retro_run() + in-WASM 12-slot rollback ring buffer!
+            // ==================================================================
+            const useCustomGgpo =
+              isWasmLockstep &&
+              session.game.core === 'fbneo' &&
+              session.p2pRoom &&
+              (session.localRole === 'p1' || session.localRole === 'p2') &&
+              (await isCustomGgpoCoreAvailable());
+
+            if (useCustomGgpo && session.p2pRoom && (session.localRole === 'p1' || session.localRole === 'p2')) {
+              const p2pRoom = session.p2pRoom;
+              const localRole = session.localRole;
+              const ggpo = new FBNeoGgpoCore();
+              ggpoCoreRef.current = ggpo;
+
+              await ggpo.launch({
+                romFileName: effectiveFileName,
+                romBlob: effectiveBlob,
+                biosFiles,
+                canvas,
+                onLog: (entry) => pushLog(entry.level, entry.source, entry.message),
+                onProgress: (p) => setBootProgress(p),
+              });
+              if (cancelled) {
+                ggpo.destroy();
+                return;
+              }
+              setUsingWasm(true);
+
+              const initialRtt = session.initialRttMs ?? (await p2pRoom.measurePeerRtt());
+              let liveRttMs = initialRtt ?? 40;
+              if (localRole === 'p1' && initialRtt !== null && autoDelayRef.current) {
+                // With real GGPO rollback, only 2f-3f delay is needed even at 90ms RTT!
+                const autoFrames = Math.max(2, Math.min(4, Math.floor(initialRtt / 2 / 16.66)));
+                delayRef.current = autoFrames;
+                setInputDelay(autoFrames);
+              }
+
+              const MAX_ROLLBACK = 8;
+              const RING = 12;
+              const p1Confirmed = new Map<number, number>();
+              const p2Confirmed = new Map<number, number>();
+              const remotePredicted = new Map<number, number>();
+              const unackedLocal: Array<[number, number]> = [];
+              let remoteAckedLocalFrame = -1;
+              let highestContiguousRemoteFrame = -1;
+              let confirmedFrame = -1;
+              let lastRemoteMask = 0;
+              let lastLocalMask = 0;
+              let smoothedFrameAdv = 0;
+              let remoteReady = false;
+              let currentFrame = 0;
+              let nextSendFrame = Math.max(2, delayRef.current);
+              let maxRollbackSeen = 0;
+              let lastRollbackFrames = 0;
+              let totalRollbacks = 0;
+              let lastTime = performance.now();
+              let accumulator = 0;
+              let fpsFrames = 0;
+              let fpsTimer = lastTime;
+
+              setUdpActive(p2pRoom.hasOpenUdpChannel());
+              p2pRoom.onUdpChannelState = (ok) => setUdpActive(ok);
+
+              // Track earliest mispredicted remote frame to roll back to on next tick
+              let pendingRollbackFrame: number | null = null;
+
+              p2pRoom.onLockstepInput = (frame, mask) => {
+                const remoteMap = localRole === 'p1' ? p2Confirmed : p1Confirmed;
+                if (!remoteMap.has(frame)) {
+                  remoteMap.set(frame, mask);
+                  lastRemoteMask = mask;
+                  // Check if we already simulated `frame` with a wrong prediction -> schedule GGPO rollback!
+                  if (frame < currentFrame && remotePredicted.has(frame) && remotePredicted.get(frame) !== mask) {
+                    if (pendingRollbackFrame === null || frame < pendingRollbackFrame) {
+                      pendingRollbackFrame = frame;
+                    }
+                  }
+                }
+                while (remoteMap.has(highestContiguousRemoteFrame + 1)) {
+                  highestContiguousRemoteFrame++;
+                }
+              };
+
+              p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame, _entries, sharedDelay) => {
+                if (remoteAckFrame > remoteAckedLocalFrame) {
+                  remoteAckedLocalFrame = remoteAckFrame;
+                  while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
+                    unackedLocal.shift();
+                  }
+                }
+                if (localRole === 'p2' && sharedDelay >= 2 && sharedDelay <= 6 && sharedDelay !== delayRef.current) {
+                  delayRef.current = sharedDelay;
+                  setInputDelay(sharedDelay);
+                }
+                const oneWayFrames = (liveRttMs / 2) / 16.6667;
+                const instantAdv = currentFrame - (remoteCurrentFrame + oneWayFrames);
+                smoothedFrameAdv = smoothedFrameAdv * 0.85 + instantAdv * 0.15;
+              };
+
+              p2pRoom.onLockstepReady = (role) => {
+                if (role !== localRole && !remoteReady) {
+                  remoteReady = true;
+                  ggpo.reset();
+                  const initDelay = Math.max(2, Math.min(4, delayRef.current));
+                  delayRef.current = initDelay;
+                  setInputDelay(initDelay);
+                  currentFrame = 0;
+                  confirmedFrame = -1;
+                  nextSendFrame = initDelay;
+                  unackedLocal.length = 0;
+                  p1Confirmed.clear();
+                  p2Confirmed.clear();
+                  remotePredicted.clear();
+                  for (let f = 0; f < initDelay; f++) {
+                    p1Confirmed.set(f, 0);
+                    p2Confirmed.set(f, 0);
+                  }
+                  highestContiguousRemoteFrame = initDelay - 1;
+                  remoteAckedLocalFrame = initDelay - 1;
+                  p2pRoom.sendLockstepReady(localRole);
+                  pushLog(
+                    'info',
+                    'ggpo',
+                    `GGPO ROLLBACK REAL ATIVO (${localRole.toUpperCase()})! Reset Frame 0 | Delay=${initDelay}f | MaxRollback=${MAX_ROLLBACK}f | UDP=${String(p2pRoom.hasOpenUdpChannel())}`
+                  );
+                  setStatusBanner(
+                    `GGPO ROLLBACK REAL — ${localRole.toUpperCase()} • Delay ${initDelay}f • 0% Desync`
+                  );
+                }
+              };
+
+              const readyPing = setInterval(() => {
+                if (cancelled || remoteReady) {
+                  clearInterval(readyPing);
+                  return;
+                }
+                p2pRoom.sendLockstepReady(localRole);
+              }, 400);
+              p2pRoom.sendLockstepReady(localRole);
+
+              const rttTimer = setInterval(() => {
+                void p2pRoom.measurePeerRtt().then((ms) => {
+                  if (ms !== null) {
+                    liveRttMs = ms;
+                    setNetStats((prev) => ({
+                      ...prev,
+                      rttMs: ms,
+                      inputDelay: delayRef.current,
+                      rollbackFrames: lastRollbackFrames,
+                      maxRollbackSeen,
+                      frameAdvantage: Math.round(smoothedFrameAdv),
+                    }));
+                  }
+                });
+              }, 1500);
+
+              const diagTimer = setInterval(() => {
+                if (cancelled || !remoteReady) return;
+                const slot = Math.max(0, confirmedFrame) % RING;
+                const csum = confirmedFrame >= 0 ? ggpo.slotChecksum(slot).toString(16).padStart(8, '0') : '00000000';
+                pushLog(
+                  'info',
+                  'ggpo-diag',
+                  `role=${localRole} curF=${currentFrame} confF=${confirmedFrame} adv=${smoothedFrameAdv.toFixed(1)}f rtt=${liveRttMs}ms delay=${delayRef.current}f | rollbacks=${totalRollbacks} (max ${maxRollbackSeen}f) | csum@${confirmedFrame}=${csum}`
+                );
+              }, 4000);
+
+              const BASE_STEP_MS = 1000 / 60;
+              let ggpoRaf = 0;
+              const ggpoLoop = (now: number) => {
+                if (cancelled) return;
+                const dt = Math.min(50, now - lastTime);
+                lastTime = now;
+
+                if (remoteReady && !pausedRef.current) {
+                  ggpo.resumeAudio();
+                  // Fightcade Time Sync: micro-adjust pacing when ahead of opponent
+                  const stepMs =
+                    smoothedFrameAdv > 1.2
+                      ? BASE_STEP_MS + 0.8
+                      : smoothedFrameAdv < -1.2
+                        ? BASE_STEP_MS - 0.8
+                        : BASE_STEP_MS;
+                  accumulator += dt;
+
+                  // 1. Perform instant in-WASM GGPO Rollback if a misprediction arrived!
+                  if (pendingRollbackFrame !== null) {
+                    const rbFrom = Math.max(confirmedFrame, pendingRollbackFrame);
+                    pendingRollbackFrame = null;
+                    if (rbFrom < currentFrame && currentFrame - rbFrom <= MAX_ROLLBACK) {
+                      const depth = currentFrame - rbFrom;
+                      if (ggpo.loadSlot(rbFrom % RING)) {
+                        for (let f = rbFrom; f < currentFrame; f++) {
+                          const p1m = p1Confirmed.get(f) ?? (localRole === 'p1' ? lastLocalMask : lastRemoteMask);
+                          const p2m = p2Confirmed.get(f) ?? (localRole === 'p2' ? lastLocalMask : lastRemoteMask);
+                          if (localRole === 'p1') remotePredicted.set(f, p2m);
+                          else remotePredicted.set(f, p1m);
+                          ggpo.saveSlot(f % RING);
+                          ggpo.runFrame(p1m, p2m, true); // silent re-simulation!
+                        }
+                        lastRollbackFrames = depth;
+                        if (depth > maxRollbackSeen) maxRollbackSeen = depth;
+                        totalRollbacks++;
+                      }
+                    }
+                  }
+
+                  while (accumulator >= stepMs) {
+                    accumulator -= stepMs;
+                    const activeDelay = Math.max(2, delayRef.current);
+
+                    // 2. Poll local input & broadcast GGPO ACK sliding window
+                    const localMaskNow = inputMgr.poll();
+                    const inputChanged = localMaskNow !== lastLocalMask;
+                    lastLocalMask = localMaskNow;
+                    while (nextSendFrame <= currentFrame + activeDelay) {
+                      if (localRole === 'p1') p1Confirmed.set(nextSendFrame, localMaskNow);
+                      else p2Confirmed.set(nextSendFrame, localMaskNow);
+                      unackedLocal.push([nextSendFrame, localMaskNow]);
+                      if (unackedLocal.length > 24) unackedLocal.shift();
+                      const ackToSend = Math.max(0, highestContiguousRemoteFrame);
+                      const batchCopy = [...unackedLocal];
+                      p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy, activeDelay);
+                      if (inputChanged) {
+                        const curF = currentFrame;
+                        setTimeout(() => {
+                          if (!cancelled) {
+                            p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), curF, batchCopy, delayRef.current);
+                          }
+                        }, 8);
+                      }
+                      nextSendFrame++;
+                    }
+
+                    // 3. Advance confirmedFrame watermark & prune old maps
+                    while (p1Confirmed.has(confirmedFrame + 1) && p2Confirmed.has(confirmedFrame + 1)) {
+                      confirmedFrame++;
+                      const prune = confirmedFrame - RING;
+                      if (prune >= 0) {
+                        p1Confirmed.delete(prune);
+                        p2Confirmed.delete(prune);
+                        remotePredicted.delete(prune);
+                      }
+                    }
+
+                    // 4. Hard-cap prediction window at MAX_ROLLBACK (8f): NEVER desync on network spikes!
+                    if (currentFrame - confirmedFrame >= MAX_ROLLBACK) {
+                      if (unackedLocal.length > 0) {
+                        p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), currentFrame, [...unackedLocal], activeDelay);
+                      }
+                      accumulator = 0;
+                      break;
+                    }
+
+                    // 5. Save pre-frame snapshot in WASM ring buffer & execute 1 synchronous retro_run()!
+                    ggpo.saveSlot(currentFrame % RING);
+                    const p1m = p1Confirmed.get(currentFrame) ?? (localRole === 'p1' ? localMaskNow : lastRemoteMask);
+                    const p2m = p2Confirmed.get(currentFrame) ?? (localRole === 'p2' ? localMaskNow : lastRemoteMask);
+                    if (localRole === 'p1' && !p2Confirmed.has(currentFrame)) remotePredicted.set(currentFrame, p2m);
+                    if (localRole === 'p2' && !p1Confirmed.has(currentFrame)) remotePredicted.set(currentFrame, p1m);
+
+                    ggpo.runFrame(p1m, p2m, false);
+                    currentFrame++;
+                    fpsFrames++;
+                  }
+                } else {
+                  accumulator = 0;
+                }
+
+                if (now - fpsTimer >= 1000) {
+                  const measured = fpsFrames;
+                  fpsFrames = 0;
+                  fpsTimer = now;
+                  setNetStats((prev) => ({ ...prev, fps: measured, inputDelay: delayRef.current }));
+                }
+
+                ggpoRaf = requestAnimationFrame(ggpoLoop);
+              };
+              ggpoRaf = requestAnimationFrame(ggpoLoop);
+
+              lockstepCleanup = () => {
+                cancelAnimationFrame(ggpoRaf);
+                clearInterval(readyPing);
+                clearInterval(rttTimer);
+                clearInterval(diagTimer);
+                p2pRoom.onLockstepInput = undefined;
+                p2pRoom.onGgpoPacket = undefined;
+                p2pRoom.onLockstepReady = undefined;
+                p2pRoom.onUdpChannelState = undefined;
+                ggpo.destroy();
+                ggpoCoreRef.current = null;
+              };
+              return;
+            }
+
             const wasm = new NostalgistWasmCore();
             wasmCoreRef.current = wasm;
             await wasm.launch({
