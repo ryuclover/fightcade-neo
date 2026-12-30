@@ -726,9 +726,9 @@ export class P2PLobbyClient {
 export type StreamQualityPreset = 'low-latency' | 'balanced' | 'high';
 
 const QUALITY_BITRATE: Record<StreamQualityPreset, number> = {
-  'low-latency': 1_500_000, // 1.5 Mbps — crisp for 384x224 arcade, zero upload bufferbloat
-  balanced: 2_400_000,      // 2.4 Mbps
-  high: 4_500_000,          // 4.5 Mbps
+  'low-latency': 3_000_000, // 3.0 Mbps — sharp 384x224 pixel-art with low latency
+  balanced: 4_500_000,      // 4.5 Mbps
+  high: 7_000_000,          // 7.0 Mbps — crisp arcade quality
 };
 
 export interface LiveRtcTelemetry {
@@ -830,7 +830,7 @@ export class P2PRoomSession {
         gameId: opts.gameId,
         format: opts.format,
         mode: opts.mode,
-        transportMode: 'host-stream',
+        transportMode: 'rollback',
         kothRule: 'winner-stays',
         hostId: opts.member.id,
         members: [{ ...opts.member, role: 'p1' }],
@@ -847,7 +847,7 @@ export class P2PRoomSession {
         gameId: opts.gameId,
         format: opts.format,
         mode: opts.mode,
-        transportMode: 'host-stream',
+        transportMode: 'rollback',
         kothRule: 'winner-stays',
         hostId: '',
         members: [{ ...opts.member, role: opts.preferredRole ?? 'p2' }],
@@ -1234,7 +1234,6 @@ export class P2PRoomSession {
   private boostVideoEncoding(): void {
     if (!this.room) return;
     const targetBitrate = QUALITY_BITRATE[this.streamQuality];
-    const preferFramerate = this.streamQuality !== 'high';
     const apply = () => {
       if (!this.room) return;
       const peers = this.room.getPeers();
@@ -1265,11 +1264,18 @@ export class P2PRoomSession {
             if (!params.encodings || params.encodings.length === 0) {
               params.encodings = [{}];
             }
-            params.encodings[0].maxBitrate = targetBitrate;
-            params.encodings[0].maxFramerate = 60;
-            params.encodings[0].scaleResolutionDownBy = 1.0;
+            const enc = params.encodings[0] as RTCRtpEncodingParameters & {
+              priority?: string;
+              networkPriority?: string;
+            };
+            enc.maxBitrate = targetBitrate;
+            enc.maxFramerate = 60;
+            enc.scaleResolutionDownBy = 1.0;
+            enc.priority = 'high';
+            enc.networkPriority = 'high';
+            // Always maintain-resolution so packet loss never crushes pixel art into 108kbps blocks
             (params as RTCRtpSendParameters & { degradationPreference?: string }).degradationPreference =
-              preferFramerate ? 'maintain-framerate' : 'maintain-resolution';
+              'maintain-resolution';
             void sender.setParameters(params).catch(() => {});
           } catch {
             // ignore unsupported browser parameter
@@ -1280,6 +1286,7 @@ export class P2PRoomSession {
     apply();
     setTimeout(apply, 600);
     setTimeout(apply, 2000);
+    setTimeout(apply, 5000);
   }
 
   public setStreamQuality(preset: StreamQualityPreset): void {
@@ -1288,7 +1295,7 @@ export class P2PRoomSession {
       for (const track of this.publishedStream.getVideoTracks()) {
         try {
           if ('contentHint' in track) {
-            track.contentHint = preset === 'high' ? 'detail' : 'motion';
+            track.contentHint = 'detail';
           }
         } catch {
           // ignore
@@ -1302,8 +1309,8 @@ export class P2PRoomSession {
     for (const track of stream.getVideoTracks()) {
       try {
         if ('contentHint' in track) {
-          // 'motion' prevents Chromium from buffering frames for sharpness (critical for fighting games!)
-          track.contentHint = this.streamQuality === 'high' ? 'detail' : 'motion';
+          // 'detail' keeps crisp 2D arcade pixel art sharp instead of crushing into 108kbps H.264 blocks
+          track.contentHint = 'detail';
         }
       } catch {
         // ignore

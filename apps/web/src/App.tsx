@@ -435,11 +435,12 @@ export const App: React.FC = () => {
       setArenaSession({
         game: resolvedGame,
         mode: isP1 || isP2 ? 'online' : 'spectator',
-        transportMode: payload.transportMode ?? curr?.transportMode ?? 'host-stream',
+        transportMode: payload.transportMode ?? curr?.transportMode ?? 'rollback',
         selfId: profile.id,
         room: curr ?? undefined,
         p2pRoom: roomSession,
         localRole: isP1 ? 'p1' : isP2 ? 'p2' : 'spectator',
+        localHasRom: Boolean(localStored) || Boolean(g.builtIn),
         peerId: isP1 ? payload.p2Id : payload.p1Id,
         isInitiator: isP1,
       });

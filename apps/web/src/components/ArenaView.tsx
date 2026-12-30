@@ -67,6 +67,7 @@ export interface ArenaSession {
   room?: RoomState;
   p2pRoom?: P2PRoomSession;
   localRole?: 'p1' | 'p2' | 'spectator';
+  localHasRom?: boolean;
   peerId?: string;
   isInitiator?: boolean;
   replay?: ReplayFile;
@@ -107,14 +108,18 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const clipExporterRef = useRef<ClipExporter>(new ClipExporter());
   const remoteP2InputRef = useRef(0);
 
+  // In Host-Stream mode, the player who actually owns the ROM hosts the emulator/stream
+  // (even after swapping P1 <-> P2 sides!), preventing "ROM ausente no Vault" errors.
+  const canHostRom = session.localHasRom ?? (session.localRole === 'p1');
   const isHostStreamViewer =
     (session.mode === 'online' || session.mode === 'spectator') &&
     session.transportMode === 'host-stream' &&
-    session.localRole !== 'p1';
+    (session.localRole === 'spectator' || !canHostRom);
   const isHostStreamHost =
     session.mode === 'online' &&
     session.transportMode === 'host-stream' &&
-    session.localRole === 'p1';
+    session.localRole !== 'spectator' &&
+    canHostRom;
   const isWasmLockstep =
     session.mode === 'online' &&
     session.transportMode === 'rollback' &&
@@ -504,14 +509,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         let romBlob: Blob | null = await vault.getRomBlob(session.game.romName);
         let ephemeralFileName: string | null = null;
 
-        // If P2 in Lockstep P2P mode doesn't have the ROM, download it ephemerally into RAM ONLY from Host P1!
-        if (!romBlob && isWasmLockstep && session.p2pRoom && session.localRole === 'p2') {
+        // If either player (P1 or P2, even after swapping sides!) in Netplay P2P doesn't have the ROM locally,
+        // download it ephemerally into RAM ONLY from the peer who has it!
+        if (!romBlob && isWasmLockstep && session.p2pRoom && session.localRole !== 'spectator') {
           const p2pRoom = session.p2pRoom;
           pushLog('info', 'netplay', 'ROM não encontrada no Vault local — baixando ROM temporária na RAM via P2P (apagada ao sair)...');
-          setStatusBanner('Baixando ROM temporária na RAM do Host P1...');
+          setStatusBanner('Baixando ROM temporária na RAM via P2P...');
           setBootProgress({
             percent: 16,
-            stage: 'Aguardando Host enviar ROM temporária na RAM (apagada ao sair)...',
+            stage: 'Aguardando oponente enviar ROM temporária na RAM (apagada ao sair)...',
             done: false,
             failed: false,
           });
@@ -609,20 +615,20 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             }
           }
 
-          // If we are Host P1 in Lockstep P2P mode, serve this exact flattened ROM to P2 on demand!
-          if (isWasmLockstep && session.p2pRoom && session.localRole === 'p1') {
+          // Whichever player owns the local ROM in Netplay P2P serves it on demand to the opponent!
+          if (isWasmLockstep && session.p2pRoom && !ephemeralFileName) {
             const p2pRoom = session.p2pRoom;
             let sendingToPeer = false;
             p2pRoom.onRomRequested = (fromPeerId) => {
               if (sendingToPeer) return;
               sendingToPeer = true;
-              pushLog('info', 'netplay', `Enviando ROM temporária "${effectiveFileName}" para P2 via P2P...`);
-              setStatusBanner(`Enviando ROM temporária para P2 (0%)...`);
+              pushLog('info', 'netplay', `Enviando ROM temporária "${effectiveFileName}" para oponente via P2P...`);
+              setStatusBanner(`Enviando ROM temporária para oponente (0%)...`);
               void p2pRoom
                 .sendEphemeralRom(fromPeerId, effectiveFileName, effectiveBlob, (pct) => {
                   setStatusBanner(
                     pct < 100
-                      ? `Enviando ROM temporária para P2 (${pct}%)...`
+                      ? `Enviando ROM temporária para oponente (${pct}%)...`
                       : `ROM entregue na RAM do P2 — aguardando P2 iniciar emulador...`
                   );
                 })
@@ -1213,7 +1219,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 className="btn btn-sm"
                 onClick={() => setOpenMenu((m) => (m === 'stream' ? null : 'stream'))}
               >
-                Stream: {streamQuality === 'low-latency' ? 'Baixa Latência (1.5M)' : streamQuality === 'balanced' ? 'Equilibrado (2.4M)' : 'Alta (4.5M)'} ▾
+                Stream: {streamQuality === 'low-latency' ? 'Baixa Latência (3.0M)' : streamQuality === 'balanced' ? 'Equilibrado (4.5M)' : 'Alta (7.0M)'} ▾
               </button>
               {openMenu === 'stream' && (
                 <div
@@ -1232,9 +1238,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   }}
                 >
                   {([
-                    { id: 'low-latency', label: 'Baixa Latência (1.5 Mbps)' },
-                    { id: 'balanced', label: 'Equilibrado (2.4 Mbps)' },
-                    { id: 'high', label: 'Alta Qualidade (4.5 Mbps)' },
+                    { id: 'low-latency', label: 'Baixa Latência (3.0 Mbps)' },
+                    { id: 'balanced', label: 'Equilibrado (4.5 Mbps)' },
+                    { id: 'high', label: 'Alta Qualidade (7.0 Mbps)' },
                   ] as const).map((opt) => (
                     <button
                       key={opt.id}
