@@ -755,6 +755,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               const unackedLocal: Array<[number, number]> = [];
               let remoteAckedLocalFrame = -1;
               let highestContiguousRemoteFrame = -1;
+              let lastRemoteCurrentFrame = -1;
               let smoothedFrameAdv = 0;
               let liveRttMs = initialRtt ?? 40;
               let lastLocalMask = 0;
@@ -769,6 +770,15 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               let lastSyncTs = performance.now();
               let syncInFlight = false;
               let consecutiveDesyncs = 0;
+
+              // Forensic Netplay counters (printed every 3s in Diagnostic Console)
+              let txPkts = 0;
+              let rxPkts = 0;
+              let rxNonZeroMasks = 0;
+              let remoteFrameHits = 0;
+              let remoteFrameMisses = 0;
+              let lastScreenDiffPct = -1;
+              let buttonEdgeLogs = 0;
 
               // Ultra-lightweight 16x9 screen signature sampler (<0.1ms) to detect real P1/P2 desync!
               const sigCanvas = document.createElement('canvas');
@@ -854,6 +864,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   totalDiff += Math.abs(localSig[i] - remoteSig[i]);
                 }
                 const meanDiffPct = (totalDiff / (localSig.length * 255)) * 100;
+                lastScreenDiffPct = Math.round(meanDiffPct);
                 if (meanDiffPct > 24) {
                   consecutiveDesyncs++;
                   // Require 2 consecutive divergent checks (~6s) + 15s cooldown so normal motion never triggers sync!
@@ -882,6 +893,13 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 } else {
                   p1Inputs.set(frame, mask);
                 }
+                if (mask !== 0 && mask !== lastRemoteMask) {
+                  rxNonZeroMasks++;
+                  if (buttonEdgeLogs < 12) {
+                    buttonEdgeLogs++;
+                    pushLog('info', 'netplay-rx', `Remote mask=0x${mask.toString(16)} @f=${frame} (local curF=${currentFrame}, diff=${frame - currentFrame})`);
+                  }
+                }
                 lastRemoteMask = mask;
                 // Advance contiguous ACK watermark
                 const remoteMap = localRole === 'p1' ? p2Inputs : p1Inputs;
@@ -898,11 +916,26 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               };
 
               p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame) => {
+                rxPkts++;
+                lastRemoteCurrentFrame = remoteCurrentFrame;
                 if (remoteAckFrame > remoteAckedLocalFrame) {
                   remoteAckedLocalFrame = remoteAckFrame;
                   while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
                     unackedLocal.shift();
                   }
+                }
+                // Snap frame counter if P1/P2 booted seconds apart so input frame numbers ALWAYS match!
+                if (Math.abs(remoteCurrentFrame - currentFrame) > 20 && localRole === 'p2') {
+                  pushLog(
+                    'warn',
+                    'netplay',
+                    `Alinhando contador de frames P2 (${currentFrame} → ${remoteCurrentFrame}) para casar com P1.`
+                  );
+                  currentFrame = remoteCurrentFrame;
+                  nextSendFrame = remoteCurrentFrame + Math.max(2, delayRef.current);
+                  unackedLocal.length = 0;
+                  p1Inputs.clear();
+                  p2Inputs.clear();
                 }
                 // Fightcade/GGPO Time Sync: estimate clock advantage compensated for one-way latency
                 const oneWayFrames = (liveRttMs / 2) / 16.6667;
@@ -913,7 +946,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               p2pRoom.onLockstepReady = (role) => {
                 if (role !== localRole && !remoteReady) {
                   remoteReady = true;
+                  // Reset both frame counters to 0 at handshake so P1 & P2 start aligned!
+                  currentFrame = 0;
+                  nextSendFrame = Math.max(2, delayRef.current);
+                  unackedLocal.length = 0;
+                  p1Inputs.clear();
+                  p2Inputs.clear();
+                  highestContiguousRemoteFrame = -1;
+                  remoteAckedLocalFrame = -1;
                   p2pRoom.sendLockstepReady(localRole);
+                  pushLog('info', 'netplay', `Handshake pronto (${localRole.toUpperCase()}): contadores zerados no Frame 0 | UDP=${String(p2pRoom.hasOpenUdpChannel())} | RTT=${liveRttMs}ms | Delay=${delayRef.current}f`);
                   setStatusBanner(
                     `NETPLAY P2P 60 FPS — ${localRole.toUpperCase()} • Delay ${delayRef.current}f • Detector de Desync Ativo`
                   );
@@ -982,7 +1024,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       const ackToSend = Math.max(0, highestContiguousRemoteFrame);
                       const batchCopy = [...unackedLocal];
                       p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy);
+                      txPkts++;
                       if (inputChanged) {
+                        if (localMaskNow !== 0 && buttonEdgeLogs < 12) {
+                          buttonEdgeLogs++;
+                          pushLog('info', 'netplay-tx', `Local mask=0x${localMaskNow.toString(16)} @f=${nextSendFrame} (curF=${currentFrame})`);
+                        }
                         // 8ms delayed FEC re-burst defeats consecutive Wi-Fi packet drops!
                         const curF = currentFrame;
                         setTimeout(() => {
@@ -994,6 +1041,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                       nextSendFrame++;
                     }
 
+                    const remoteMap = localRole === 'p1' ? p2Inputs : p1Inputs;
+                    if (remoteReady) {
+                      if (remoteMap.has(currentFrame)) remoteFrameHits++;
+                      else remoteFrameMisses++;
+                    }
                     const p1Mask =
                       p1Inputs.get(currentFrame) ?? (localRole === 'p1' ? localMaskNow : lastRemoteMask);
                     const p2Mask =
@@ -1021,11 +1073,24 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               };
               lsRaf = requestAnimationFrame(lsLoop);
 
+              // Forensic Netplay Telemetry Log every 3 seconds so any desync root cause is 100% visible!
+              const forensicTimer = setInterval(() => {
+                if (cancelled) return;
+                const totalChecks = remoteFrameHits + remoteFrameMisses;
+                const hitPct = totalChecks > 0 ? Math.round((remoteFrameHits / totalChecks) * 100) : 0;
+                pushLog(
+                  'info',
+                  'diag',
+                  `role=${localRole} ready=${String(remoteReady)} udp=${String(p2pRoom.hasOpenUdpChannel())} rtt=${liveRttMs}ms delay=${delayRef.current}f | curF=${currentFrame} remF=${lastRemoteCurrentFrame} adv=${smoothedFrameAdv.toFixed(1)}f | tx=${txPkts} rx=${rxPkts} rxBtn=${rxNonZeroMasks} | hits=${remoteFrameHits}/${totalChecks}(${hitPct}%) unacked=${unackedLocal.length} ackR=${remoteAckedLocalFrame} ackL=${highestContiguousRemoteFrame} | diff=${lastScreenDiffPct >= 0 ? `${lastScreenDiffPct}%` : 'n/a'}`
+                );
+              }, 3000);
+
               lockstepCleanup = () => {
                 cancelAnimationFrame(lsRaf);
                 clearInterval(readyPing);
                 clearInterval(rttTimer);
                 clearInterval(sigTimer);
+                clearInterval(forensicTimer);
                 manualSyncRef.current = null;
                 p2pRoom.onLockstepInput = undefined;
                 p2pRoom.onGgpoPacket = undefined;
