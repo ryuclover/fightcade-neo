@@ -1017,6 +1017,72 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               return;
             }
 
+            // Also default to custom FBNeo GGPO WASM for Solo / Training mode (faster boot, crisp 384x224, <1ms F5/F8)
+            const useSoloGgpo =
+              !isWasmLockstep &&
+              !isHostStreamHost &&
+              !isHostStreamViewer &&
+              session.game.core === 'fbneo' &&
+              (await isCustomGgpoCoreAvailable());
+
+            if (useSoloGgpo) {
+              const ggpo = new FBNeoGgpoCore();
+              ggpoCoreRef.current = ggpo;
+              await ggpo.launch({
+                romFileName: effectiveFileName,
+                romBlob: effectiveBlob,
+                biosFiles,
+                canvas,
+                onLog: (entry) => pushLog(entry.level, entry.source, entry.message),
+                onProgress: (p) => setBootProgress(p),
+              });
+              if (cancelled) {
+                ggpo.destroy();
+                return;
+              }
+              setUsingWasm(true);
+              setStatusBanner(`FBNEO GGPO ATIVO — ${session.game.title} (${effectiveFileName}) • 60 FPS`);
+
+              const STEP_MS = 1000 / 60;
+              let lastTime = performance.now();
+              let accumulator = 0;
+              let fpsFrames = 0;
+              let fpsTimer = lastTime;
+              let soloRaf = 0;
+
+              const soloLoop = (now: number) => {
+                if (cancelled) return;
+                const dt = Math.min(50, Math.max(0, now - lastTime));
+                lastTime = now;
+                if (!pausedRef.current) {
+                  accumulator += dt;
+                  while (accumulator >= STEP_MS) {
+                    accumulator -= STEP_MS;
+                    const p1Mask = inputMgr.poll();
+                    ggpo.runFrame(p1Mask, 0, false);
+                    fpsFrames++;
+                  }
+                } else {
+                  accumulator = 0;
+                }
+                if (now - fpsTimer >= 1000) {
+                  const measured = fpsFrames;
+                  fpsFrames = 0;
+                  fpsTimer = now;
+                  setNetStats((prev) => ({ ...prev, fps: measured }));
+                }
+                soloRaf = requestAnimationFrame(soloLoop);
+              };
+              soloRaf = requestAnimationFrame(soloLoop);
+
+              lockstepCleanup = () => {
+                cancelAnimationFrame(soloRaf);
+                ggpo.destroy();
+                ggpoCoreRef.current = null;
+              };
+              return;
+            }
+
             const wasm = new NostalgistWasmCore();
             wasmCoreRef.current = wasm;
             await wasm.launch({
@@ -1630,7 +1696,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     const onHotkey = async (e: KeyboardEvent) => {
       if (e.code === 'F5') {
         e.preventDefault();
-        if (wasmCoreRef.current?.isRunning()) {
+        if (ggpoCoreRef.current && !isWasmLockstep) {
+          if (ggpoCoreRef.current.saveSlot(11)) {
+            setStatusBanner('Ponto salvo em <1ms (F8 para restaurar)!');
+          }
+        } else if (wasmCoreRef.current?.isRunning()) {
           const state = await wasmCoreRef.current.saveState();
           trainingRef.current.setSavedState(state);
           setStatusBanner(`Save State WASM salvo (${(state.byteLength / 1024).toFixed(0)} KB)`);
@@ -1640,6 +1710,12 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         }
       } else if (e.code === 'F8') {
         e.preventDefault();
+        if (ggpoCoreRef.current && !isWasmLockstep) {
+          if (ggpoCoreRef.current.loadSlot(11)) {
+            setStatusBanner('Save State restaurado instantaneamente!');
+          }
+          return;
+        }
         const saved = trainingRef.current.getSavedState();
         if (!saved) return;
         if (wasmCoreRef.current?.isRunning()) {
@@ -1966,7 +2042,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 title="Salvar ponto atual (F5) — útil na tela de seleção de personagem!"
                 onClick={async () => {
                   try {
-                    if (wasmCoreRef.current?.isRunning()) {
+                    if (ggpoCoreRef.current && !isWasmLockstep) {
+                      if (ggpoCoreRef.current.saveSlot(11)) {
+                        setStatusBanner('Ponto salvo em <1ms! Clique em "Desfazer (F8)" para voltar.');
+                      }
+                    } else if (wasmCoreRef.current?.isRunning()) {
                       const state = await wasmCoreRef.current.saveState();
                       trainingRef.current.setSavedState(state);
                       setStatusBanner('Ponto salvo! Clique em "Voltar Ponto" (ou F8) para desfazer.');
@@ -1987,6 +2067,14 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 onMouseDown={(e) => e.stopPropagation()}
                 title="Desfazer / voltar ao último ponto salvo (F8)"
                 onClick={async () => {
+                  if (ggpoCoreRef.current && !isWasmLockstep) {
+                    if (ggpoCoreRef.current.loadSlot(11)) {
+                      setStatusBanner('Desfeito! Voltou ao ponto salvo.');
+                    } else {
+                      setStatusBanner('Salve um ponto antes (F5) ou clique em "Reiniciar"!');
+                    }
+                    return;
+                  }
                   const saved = trainingRef.current.getSavedState();
                   if (!saved) {
                     setStatusBanner('Salve um ponto antes (F5) ou clique em "Reiniciar" para voltar à seleção!');

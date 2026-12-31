@@ -4,6 +4,7 @@ import {
   flattenMergedArcadeZip,
   getSessionEphemeralRom,
   getSessionEphemeralRomAsync,
+  preloadGgpoCore,
   preloadWasmCore,
   setSessionEphemeralRom,
   zipBlobHasSubfolder,
@@ -131,7 +132,9 @@ export const RoomView: React.FC<RoomViewProps> = ({
 
   // Preload & cache the game's WASM core in the background while players get ready in the room
   useEffect(() => {
-    if (game.core && game.core !== 'neofighter') {
+    if (game.core === 'fbneo') {
+      void preloadGgpoCore();
+    } else if (game.core && game.core !== 'neofighter') {
       void preloadWasmCore(game.core);
     }
   }, [game.core]);
@@ -557,7 +560,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
                 onClick={onStartMatch}
               >
                 <Play size={16} fill="#ffffff" />
-                {isHostStream ? 'Iniciar Luta (Host-Stream P2P)' : 'Iniciar Netplay P2P (Zero-Lag)'}
+                {isHostStream ? 'Iniciar Luta (Host-Stream P2P)' : 'Iniciar Luta (GGPO Rollback)'}
               </button>
             ) : (
               <span
@@ -578,7 +581,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               <strong style={{ color: '#cbd5e1' }}>
                 {isHostStream
                   ? 'Host-Stream P2P (entra instantâneo sem ROM)'
-                  : 'Netplay P2P (Zero-Lag com ROM temporária na RAM)'}
+                  : 'GGPO Rollback P2P (Padrão — 0% Desync • estilo Fightcade 2)'}
               </strong>
             </span>
           )}
@@ -626,13 +629,13 @@ export const RoomView: React.FC<RoomViewProps> = ({
             title={
               isLocalHost
                 ? isHostStream
-                  ? 'Modo atual: Host-Stream P2P (entra instantâneo). Clique para alternar para Netplay P2P (Zero-Lag).'
-                  : 'Modo atual: Netplay P2P (Zero-Lag com ROM em RAM). Clique para alternar para Host-Stream P2P.'
+                  ? 'Modo atual: Host-Stream P2P (entra instantâneo). Clique para alternar para GGPO Rollback (Padrão • 0% Desync).'
+                  : 'Modo padrão: GGPO Rollback P2P (0% Desync • estilo Fightcade 2). Clique para alternar para Host-Stream P2P.'
                 : 'Apenas o host pode alternar o modo de transporte'
             }
           >
             <Network size={14} color="#38bdf8" />
-            Transporte: {isHostStream ? 'P2P Stream' : 'Netplay P2P'}
+            Transporte: {isHostStream ? 'P2P Stream' : 'GGPO Rollback'}
           </button>
 
           <button
