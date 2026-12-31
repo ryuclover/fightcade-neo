@@ -113,9 +113,25 @@ export async function signUpWithSupabase(input: {
     return { ok: false, error: `O usuário @${cleanUser} já está em uso. Escolha outro!` };
   }
 
+  const cleanNickname = (input.nickname.trim() || cleanUser).slice(0, 32);
+  const cleanCountry = input.country || 'BR';
+  const cleanAvatar = input.avatarSrc || '/assets/avatars/avatar_0.png';
+  const cleanBio = (input.bio.trim() || 'Pronto para FT5!').slice(0, 160);
+  const cleanFavChar = (input.favoriteChar.trim() || 'Ken').slice(0, 32);
+
   const { data: authData, error: authErr } = await supabase.auth.signUp({
     email: input.email.trim(),
     password: input.password,
+    options: {
+      data: {
+        username: cleanUser,
+        nickname: cleanNickname,
+        country: cleanCountry,
+        avatar_src: cleanAvatar,
+        bio: cleanBio,
+        favorite_char: cleanFavChar,
+      },
+    },
   });
 
   if (authErr || !authData.user) {
@@ -126,11 +142,11 @@ export async function signUpWithSupabase(input: {
   const profilePayload = {
     id: userId,
     username: cleanUser,
-    nickname: (input.nickname.trim() || cleanUser).slice(0, 32),
-    country: input.country || 'BR',
-    avatar_src: input.avatarSrc || '/assets/avatars/avatar_0.png',
-    bio: (input.bio.trim() || 'Pronto para FT5!').slice(0, 160),
-    favorite_char: (input.favoriteChar.trim() || 'Ken').slice(0, 32),
+    nickname: cleanNickname,
+    country: cleanCountry,
+    avatar_src: cleanAvatar,
+    bio: cleanBio,
+    favorite_char: cleanFavChar,
     ratings: input.existingRatings ?? {},
   };
 
@@ -197,22 +213,29 @@ export async function signInWithSupabase(
     return { ok: true, account: rowToAccount(existing as ProfileRow, data.user.email ?? undefined) };
   }
 
-  // First login right after email confirmation — create default profile row
+  // First login right after email confirmation — restore chosen metadata from signUp
+  const meta = (data.user.user_metadata ?? {}) as Record<string, unknown>;
+  const metaUser = typeof meta.username === 'string'
+    ? meta.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 24)
+    : '';
   const baseUser = (data.user.email?.split('@')[0] ?? 'fighter')
     .toLowerCase()
     .replace(/[^a-z0-9_]/g, '')
     .slice(0, 18);
-  const username = `${baseUser.length >= 3 ? baseUser : 'fighter'}_${Math.floor(100 + Math.random() * 900)}`;
+  const username =
+    metaUser.length >= 3
+      ? metaUser
+      : `${baseUser.length >= 3 ? baseUser : 'fighter'}_${Math.floor(100 + Math.random() * 900)}`;
   const { data: created, error: createErr } = await supabase
     .from('profiles')
     .insert({
       id: data.user.id,
       username,
-      nickname: baseUser || username,
-      country: 'BR',
-      avatar_src: '/assets/avatars/avatar_0.png',
-      bio: 'Pronto para FT5!',
-      favorite_char: 'Ken',
+      nickname: typeof meta.nickname === 'string' && meta.nickname.trim() ? meta.nickname.trim().slice(0, 32) : baseUser || username,
+      country: typeof meta.country === 'string' && meta.country.trim() ? meta.country.trim().slice(0, 8) : 'BR',
+      avatar_src: typeof meta.avatar_src === 'string' && meta.avatar_src.trim() ? meta.avatar_src.trim() : '/assets/avatars/avatar_0.png',
+      bio: typeof meta.bio === 'string' && meta.bio.trim() ? meta.bio.trim().slice(0, 160) : 'Pronto para FT5!',
+      favorite_char: typeof meta.favorite_char === 'string' && meta.favorite_char.trim() ? meta.favorite_char.trim().slice(0, 32) : 'Ken',
     })
     .select('*')
     .single();

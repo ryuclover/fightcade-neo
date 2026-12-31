@@ -1,115 +1,95 @@
 # Fightcade Neo
 
+[![CI](https://github.com/ryuclover/fightcade-neo/actions/workflows/ci.yml/badge.svg)](https://github.com/ryuclover/fightcade-neo/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
-[![WebAssembly](https://img.shields.io/badge/WebAssembly-FBNeo-654FF0?style=flat-square&logo=webassembly&logoColor=white)](https://webassembly.org/)
-[![WebRTC P2P](https://img.shields.io/badge/WebRTC-Serverless%20P2P-E11D48?style=flat-square&logo=webrtc&logoColor=white)](https://webrtc.org/)
-[![Supabase RLS](https://img.shields.io/badge/Supabase-Hardened%20RLS-3ECF8E?style=flat-square&logo=supabase&logoColor=white)](https://supabase.com/)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-FBNeo%20GGPO-654FF0?style=flat-square&logo=webassembly&logoColor=white)](https://webassembly.org/)
+[![WebRTC](https://img.shields.io/badge/WebRTC-P2P-E11D48?style=flat-square&logo=webrtc&logoColor=white)](https://webrtc.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-22C55E?style=flat-square)](LICENSE)
 
-Plataforma de jogos de luta retrô rodando **100% no navegador**, sem precisar instalar emulador nem configurar portas: emulação **FBNeo em WebAssembly a 60 FPS**, multiplayer **WebRTC P2P**, fila **Ranked Glicko-2** e rede social em nuvem com **Supabase RLS**.
+Emulador de arcade e plataforma de netplay rodando direto no navegador, sem instalar cliente desktop nem abrir portas no roteador. Usa um build customizado do **FinalBurn Neo (FBNeo)** compilado em **WebAssembly** com rollback determinístico (estilo GGPO) sobre WebRTC DataChannel, ranking Glicko-2 e contas/amigos via Supabase.
 
-**[Abrir o Fightcade Neo](https://fightcade-neo.vercel.app)** · [Arquitetura](docs/arquitetura.md) · [Roadmap](docs/etapas/01-fundacao-emulacao.md)
+**[Testar online](https://fightcade-neo.vercel.app)**
 
-![Street Fighter III: 3rd Strike rodando a 60 FPS em WebAssembly no Fightcade Neo](docs/screenshots/fightcade-gameplay.png)
+![Street Fighter III: 3rd Strike rodando a 60 FPS no navegador](docs/screenshots/fightcade-gameplay.png)
 
 <p>
-  <img src="docs/screenshots/fightcade-room.png" alt="Sala Tournament Stage com placar FT3, link de convite e chat em tempo real" width="49%">
-  <img src="docs/screenshots/fightcade-home.png" alt="Tela inicial com salas abertas, preview animado e jogadores online" width="49%">
+  <img src="docs/screenshots/fightcade-room.png" alt="Sala de partida com placar FT3, convite e chat" width="49%">
+  <img src="docs/screenshots/fightcade-home.png" alt="Tela inicial com salas abertas e jogadores online" width="49%">
 </p>
 
-![Lobby do Street Fighter III: 3rd Strike com Quick Match, Ranked ELO e desafios P2P em tempo real](docs/screenshots/fightcade-lobby.png)
+![Lobby do jogo com Quick Match, Ranked e desafios](docs/screenshots/fightcade-lobby.png)
 
-## O que faz
+## Funcionalidades
 
-- **Emulação Arcade 60 FPS no navegador.** Roda `FinalBurn Neo (FBNeo)` via WebAssembly com **ROM Vault local em IndexedDB**, detecção automática por SHA-256, shaders CRT/scanlines, save states (`F5`/`F8`), tela cheia focada (`ESC` pausa/libera) e suporte a teclado + controle USB/Bluetooth com **SOCD Cleaner**.
-- **Multiplayer P2P em dois modos (sem servidor de jogo).**
-  - **Netplay P2P (Zero-Lag + ROM em RAM):** sincronização frame-a-frame sobre **Pure-UDP WebRTC DataChannel** (`ordered: false, maxRetransmits: 0`) com redundância de 8 frames e *Auto-Delay* por RTT. Se o oponente não tiver a ROM, ela é transferida via P2P direto para a memória RAM temporária e apagada ao sair.
-  - **Host-Stream P2P (entrada instantânea):** streaming WebRTC de vídeo + áudio OpenAL em baixa latência (`H.264`, `playoutDelayHint = 0`, `jitterBufferTarget = 0`) com inputs remotos do P2 aplicados direto no emulador do host.
-- **Salas instantâneas e convites ricos.** Crie uma sala com 1 clique, troque lados (`P1 ↔ P2`), controle o placar da série (`FT3`/`FT5`) e envie o link `/r/:code` — o endpoint serverless [api/invite.js](api/invite.js) gera preview dinâmico no **Discord e WhatsApp** com a arte do jogo e o nome do host.
-- **Lobbies, Quick Match e Ranked Glicko-2.** Presença global em tempo real, ping RTT por peer, chat, desafios diretos, fila **Quick Match**, fila **Ranked FT3** com cálculo **Glicko-2** e modo **King of the Hill (KOTH)**.
-- **Contas, amigos e DM com segurança blindada.** Autenticação e persistência no **Supabase** com `ENABLE` + `FORCE ROW LEVEL SECURITY` em todas as tabelas (`profiles`, `friendships`, `direct_messages`), privilégios mínimos por papel (`REVOKE/GRANT`), zero `SECURITY DEFINER` e zero alertas no Security Advisor.
+- **Core FBNeo customizado em WebAssembly (`cores/fbneo-wasm/bridge.cpp`).** Compilado via Emscripten sem wrapper do RetroArch para expor `retro_run()` síncrono frame a frame e um ring buffer de 12 save states diretamente na RAM do WASM (`~0.4 ms` por rollback em *Street Fighter III: 3rd Strike*).
+- **Rollback Netcode P2P (padrão) e Host-Stream P2P.**
+  - **GGPO Rollback:** troca de inputs em pacotes binários via WebRTC DataChannel não-ordenado (`ordered: false, maxRetransmits: 0`), janela máxima de 8 frames, verificação periódica de checksum da RAM (FNV-1a) e sincronização automática da ROM por SHA-256 caso apenas um jogador tenha o arquivo ou os dumps sejam de revisões diferentes.
+  - **Host-Stream P2P:** opção alternativa onde o host transmite o vídeo `768×448` e áudio via WebRTC e recebe os inputs do P2.
+- **ROM Vault local.** Armazenamento no navegador (IndexedDB + OPFS), identificação por SHA-256, shaders CRT, save states (`F5`/`F8`), tela cheia focada (`ESC`) e suporte a teclado + gamepad com SOCD Cleaner.
+- **Salas, convites e Ranked.** Salas com placar FT3/FT5, troca de lados (`P1 ↔ P2`), links `/r/:code` com OpenGraph dinâmico ([api/invite.js](api/invite.js)), fila Quick Match, Ranked com Glicko-2, King of the Hill (KOTH), amigos e chat direto usando Supabase Auth + RLS.
 
 ## Arquitetura
 
 ```mermaid
 flowchart LR
-  subgraph Browser["Navegador (React 19 + TypeScript + WASM)"]
-    UI["UI Arcade / Tournament Stage"]
-    Vault["ROM Vault (IndexedDB + SHA-256)"]
-    Engine["FBNeo WASM Engine (60 FPS)"]
-    Net["Netplay Pure-UDP / Host-Stream WebRTC"]
-    UI --> Engine
-    Vault --> Engine
-    Engine <--> Net
+  subgraph Browser["Navegador (React 19 + TS + WASM)"]
+    UI["UI / Salas / Arena"]
+    Vault["ROM Vault (IndexedDB / OPFS)"]
+    Core["FBNeo GGPO WASM (C++ / Emscripten)"]
+    Net["WebRTC DataChannel (UDP) + Rollback"]
+    UI --> Core
+    Vault --> Core
+    Core <--> Net
   end
 
-  subgraph P2P["Malha Serverless P2P"]
-    Relays["Nostr Signaling Relays (trystero)"]
-    Peer["Oponente / Espectadores (WebRTC)"]
+  subgraph P2P["Sinalização & P2P"]
+    Relays["Nostr Relays (trystero)"]
+    Peer["Oponente / Espectadores"]
     Net <--> Relays
     Net <--> Peer
   end
 
-  subgraph Cloud["Edge & Cloud (Custo Zero)"]
-    Vercel["Vercel Static + /api/invite (OpenGraph)"]
-    Supa["Supabase Auth + Postgres (Hardened RLS)"]
+  subgraph Infra["Edge & Auth"]
+    Vercel["Vercel Static + /api/invite"]
+    Supa["Supabase Auth + Postgres RLS"]
     UI <--> Supa
     Vercel --> UI
   end
 ```
 
-## Destaques técnicos
+## Estrutura
 
-| Área | Implementação |
-| :--- | :--- |
-| **Emulação & Performance** | Loop do emulador desacoplado do React, `React.lazy` + `manualChunks` (chunk inicial ~161 kB), leitura dos últimos 65 KB do ZIP para inspecionar subpastas sem clonar ROMs inteiras em RAM. |
-| **Rede & Baixa Latência** | DataChannel pré-negociado (`id: 77`, `ordered: false`, `maxRetransmits: 0`) com pacotes binários compactos e redundância de 8 frames; telemetria real via `RTCPeerConnection.getStats()`. |
-| **Competitivo & Treino** | Rating **Glicko-2**, fila Ranked FT3, salas **King of the Hill**, placar interativo na sala, pausa sincronizada (`ESC`), gravação de replays e highlights automáticos. |
-| **Segurança (Supabase)** | `ENABLE` + `FORCE ROW LEVEL SECURITY` em `profiles`, `friendships` e `direct_messages`, policies restritas a `TO authenticated` com `(select auth.uid())` e apenas `VITE_SUPABASE_PUBLISHABLE_KEY` no frontend. |
-
-## Estrutura do repositório
-
-- [`api/invite.js`](api/invite.js) — Serverless Function da Vercel para previews OpenGraph dinâmicos (`/r/:code`) no Discord e WhatsApp.
-- [`apps/web/`](apps/web) — Frontend React 19 + Vite + WASM + P2P + Supabase.
-- [`apps/signaling/`](apps/signaling) — Servidor WebSocket / Cloudflare Worker opcional.
-- [`packages/shared/`](packages/shared) — Catálogo de jogos, tipos compartilhados, torneios e algoritmo **Glicko-2**.
+- [`cores/fbneo-wasm/`](cores/fbneo-wasm) — Bridge C++ Libretro → Emscripten/WASM para execução síncrona e slots de rollback em RAM.
+- [`packages/engine/`](packages/engine) — Driver `FBNeoGgpoCore`, ROM Vault, shaders, áudio, entrada/SOCD e replays.
 - [`packages/netcode/`](packages/netcode) — Motor de rollback, buffer de inputs e transporte WebRTC.
-- [`packages/engine/`](packages/engine) — Integração FBNeo WASM, ROM Vault (IndexedDB), áudio, shaders e replays.
-- [`docs/`](docs) — Documentação de arquitetura e roadmap técnico em 8 etapas.
+- [`packages/shared/`](packages/shared) — Catálogo de jogos, tipos, torneios e rating Glicko-2.
+- [`apps/web/`](apps/web) — Aplicação React 19 + Vite.
+- [`apps/signaling/`](apps/signaling) — Servidor de sinalização WebSocket opcional.
+- [`api/invite.js`](api/invite.js) — Endpoint serverless da Vercel para preview OpenGraph dos links de convite.
 
-## Como rodar localmente
+## Rodando localmente
 
-Requer **Node.js 20+** e **npm 10+**.
+Requisitos: **Node.js 20+** e **npm 10+**.
 
 ```bash
-# 1. Instalar dependências do monorepo
 npm install
-
-# 2. (Opcional) Configurar Supabase para contas e amigos na nuvem
-cp .env.example .env.local
-
-# 3. Rodar o frontend em modo desenvolvimento
+cp .env.example .env.local   # opcional: credenciais do Supabase
 npm run dev:web
 ```
 
-Acesse **`http://localhost:5173`** no navegador.
+Abra `http://localhost:5173`.
 
 ```bash
-# Compilar todos os pacotes + bundle de produção
-npm run build
-
-# Verificação estrita de tipos (TypeScript)
-npm run typecheck
-
-# Rodar testes automatizados (Vitest)
-npm test
+npm run build       # baixa o binário WASM da release e compila todos os pacotes
+npm run typecheck   # checagem estrita de tipos
+npm test            # suíte Vitest
 ```
 
 ## Aviso legal
 
-Este projeto **não inclui, distribui ou hospeda arquivos de ROMs protegidos por direitos autorais**. Cada usuário deve fornecer suas próprias cópias legais de jogos no **ROM Vault** local do navegador.
+O repositório não inclui nem hospeda arquivos de ROMs. Cada usuário deve fornecer suas próprias cópias legais no ROM Vault local.
 
 ## Licença
 
-MIT — veja [LICENSE](LICENSE).
+MIT — consulte [LICENSE](LICENSE).

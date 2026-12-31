@@ -37,11 +37,11 @@ import {
   type SaveStateBenchmark,
 } from '@fightcade-neo/netcode';
 import type { LiveRtcTelemetry, P2PRoomSession, StreamQualityPreset } from '../services/p2p-network.js';
+import { DiagnosticConsole } from './DiagnosticConsole.js';
 import {
   Activity,
   ArrowLeft,
   Camera,
-  Copy,
   Dumbbell,
   FastForward,
   Gamepad2,
@@ -139,6 +139,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const manualSyncRef = useRef<(() => void) | null>(null);
   const [rtcTelemetry, setRtcTelemetry] = useState<LiveRtcTelemetry | null>(null);
   const [usingWasm, setUsingWasm] = useState(false);
+  const [usingCustomGgpo, setUsingCustomGgpo] = useState(false);
+  const [ggpoSyncStatus, setGgpoSyncStatus] = useState<'pending' | 'ok' | 'desync'>('pending');
   const [statusBanner, setStatusBanner] = useState<string>('Inicializando engine 60 FPS...');
   const [logs, setLogs] = useState<EmulatorLogEntry[]>([]);
   const [showLogs, setShowLogs] = useState(false);
@@ -503,7 +505,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         const sourceCanvas = sctx ? streamCanvas : canvas;
         const stream = sourceCanvas.captureStream(60);
         // Also attach live emulator WebAudio tracks if exposed so P2/spectators hear game sound!
-        const audioStream = wasmCoreRef.current?.getAudioStream();
+        const audioStream = ggpoCoreRef.current?.getAudioStream() ?? wasmCoreRef.current?.getAudioStream();
         if (audioStream) {
           for (const track of audioStream.getAudioTracks()) {
             stream.addTrack(track);
@@ -771,6 +773,8 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 return;
               }
               setUsingWasm(true);
+              setUsingCustomGgpo(true);
+              setGgpoSyncStatus('pending');
 
               const initialRtt = session.initialRttMs ?? (await p2pRoom.measurePeerRtt());
               let liveRttMs = initialRtt ?? 40;
@@ -937,10 +941,41 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 });
               }, 1500);
 
+              const localChecksums = new Map<number, number>();
+              p2pRoom.onRemoteGgpoChecksum = (remFrame, remCsum) => {
+                if (cancelled || !remoteReady) return;
+                let localCsum = localChecksums.get(remFrame);
+                if (localCsum === undefined && remFrame >= confirmedFrame - RING + 2 && remFrame <= confirmedFrame) {
+                  localCsum = ggpo.slotChecksum(remFrame % RING);
+                }
+                if (localCsum === undefined) return;
+                if (localCsum === remCsum) {
+                  setGgpoSyncStatus('ok');
+                  setNetStats((prev) => (prev.desyncDetected ? { ...prev, desyncDetected: false } : prev));
+                } else {
+                  setGgpoSyncStatus('desync');
+                  setNetStats((prev) => ({ ...prev, desyncDetected: true }));
+                  pushLog(
+                    'warn',
+                    'ggpo-desync',
+                    `Divergência de checksum no frame #${remFrame}: local=${localCsum.toString(16).padStart(8, '0')} vs remoto=${remCsum.toString(16).padStart(8, '0')}`
+                  );
+                }
+              };
+
               const diagTimer = setInterval(() => {
                 if (cancelled || !remoteReady) return;
                 const slot = Math.max(0, confirmedFrame) % RING;
-                const csum = confirmedFrame >= 0 ? ggpo.slotChecksum(slot).toString(16).padStart(8, '0') : '00000000';
+                const csumNum = confirmedFrame >= 0 ? ggpo.slotChecksum(slot) : 0;
+                const csum = csumNum.toString(16).padStart(8, '0');
+                if (confirmedFrame >= 0) {
+                  localChecksums.set(confirmedFrame, csumNum);
+                  if (localChecksums.size > 20) {
+                    const oldest = localChecksums.keys().next().value;
+                    if (oldest !== undefined) localChecksums.delete(oldest);
+                  }
+                  p2pRoom.sendGgpoChecksum(confirmedFrame, csumNum);
+                }
                 pushLog(
                   'info',
                   'ggpo-diag',
@@ -1071,7 +1106,9 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 p2pRoom.onGgpoPacket = undefined;
                 p2pRoom.onLockstepReady = undefined;
                 p2pRoom.onUdpChannelState = undefined;
+                p2pRoom.onRemoteGgpoChecksum = undefined;
                 ggpoRestartRef.current = null;
+                setUsingCustomGgpo(false);
                 ggpo.destroy();
                 ggpoCoreRef.current = null;
               };
@@ -1102,6 +1139,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 return;
               }
               setUsingWasm(true);
+              setUsingCustomGgpo(true);
               setStatusBanner(`FBNEO GGPO ATIVO — ${session.game.title} (${effectiveFileName}) • 60 FPS`);
 
               const STEP_MS = 1000 / 60;
@@ -1957,14 +1995,40 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             </div>
           )}
 
-          {isWasmLockstep && (
+          {isWasmLockstep && usingCustomGgpo && (
+            <span
+              className="pill mono"
+              style={{
+                padding: '4px 10px',
+                fontSize: 11.5,
+                borderColor:
+                  ggpoSyncStatus === 'desync'
+                    ? 'rgba(239, 68, 68, 0.55)'
+                    : 'rgba(34, 197, 94, 0.45)',
+                color: ggpoSyncStatus === 'desync' ? '#fca5a5' : '#86efac',
+                background:
+                  ggpoSyncStatus === 'desync'
+                    ? 'rgba(239, 68, 68, 0.12)'
+                    : 'rgba(34, 197, 94, 0.08)',
+              }}
+              title="GGPO Rollback determinístico com verificação periódica de checksum FNV-1a da RAM"
+            >
+              {ggpoSyncStatus === 'desync'
+                ? '⚠ Checksum Divergente'
+                : ggpoSyncStatus === 'ok'
+                  ? '✓ GGPO SYNC OK'
+                  : '⚡ GGPO Rollback'}
+            </span>
+          )}
+
+          {isWasmLockstep && !usingCustomGgpo && (
             <button
               type="button"
               className="btn btn-sm"
               style={{ borderColor: 'rgba(34, 197, 94, 0.45)', color: '#86efac' }}
               title={
                 session.localRole === 'p1'
-                  ? 'Auto-Sync ativo (a cada pausa/10s). Clique para forçar ressincronização imediata!'
+                  ? 'Auto-Sync ativo. Clique para forçar ressincronização imediata!'
                   : 'Auto-Sync ativo — recebendo sincronização automática do P1'
               }
               onClick={() => {
@@ -2657,99 +2721,22 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         </div>
       )}
 
-      {/* Emulator Diagnostic Console — cleanly tucked BELOW the game stage */}
+      {/* Emulator Diagnostic Console */}
       {showLogs && (
-        <div className="card col" style={{ gap: 10 }}>
-          <div className="between">
-            <div className="row">
-              <Terminal size={15} color="#e11d48" />
-              <strong style={{ fontSize: 13 }}>Console de Diagnóstico do Emulador (RetroArch / {session.game.core.toUpperCase()})</strong>
-            </div>
-            <div className="row">
-              {session.game.core === 'fbneo' && (
-                <>
-                  <select
-                    className="select mono"
-                    style={{ padding: '4px 8px', fontSize: 11.5 }}
-                    value={fbneoShortnameOverride}
-                    onChange={(e) => setFbneoShortnameOverride(e.target.value)}
-                    title="O FBNeo identifica jogos de arcade pelo nome curto do .zip"
-                  >
-                    <option value="">Shortname Auto</option>
-                    <option value="sfiii3n.zip">sfiii3n.zip (3rd Strike No-CD)</option>
-                    <option value="sfiii3.zip">sfiii3.zip (3rd Strike Parent)</option>
-                    <option value="sfiii3nr1.zip">sfiii3nr1.zip (3rd Strike 990512)</option>
-                    <option value="sfiii3u.zip">sfiii3u.zip (3rd Strike USA)</option>
-                    <option value="kof98.zip">kof98.zip (KOF 98)</option>
-                    <option value="ssf2t.zip">ssf2t.zip (Super Turbo)</option>
-                    <option value="sfa3.zip">sfa3.zip (Alpha 3)</option>
-                    <option value="mvsc.zip">mvsc.zip (Marvel vs Capcom)</option>
-                    <option value="garou.zip">garou.zip (Garou)</option>
-                  </select>
-                  <button
-                    className="btn btn-primary btn-sm"
-                    onClick={() => {
-                      setLogs([]);
-                      setBootNonce((n) => n + 1);
-                    }}
-                  >
-                    <RotateCcw size={12} /> Reiniciar Core
-                  </button>
-                </>
-              )}
-              <button
-                className="btn btn-sm"
-                onClick={() => {
-                  const text = logs
-                    .map((l) => `[${new Date(l.timestamp).toLocaleTimeString()}] [${l.level.toUpperCase()}] [${l.source}] ${l.message}`)
-                    .join('\n');
-                  void navigator.clipboard.writeText(text);
-                }}
-              >
-                <Copy size={12} /> Copiar Logs
-              </button>
-            </div>
-          </div>
-
-          <div
-            className="mono"
-            style={{
-              maxHeight: 200,
-              overflowY: 'auto',
-              background: '#07080c',
-              border: '1px solid var(--border)',
-              borderRadius: 6,
-              padding: 10,
-              fontSize: 11.5,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 4,
-            }}
-          >
-            {logs.length === 0 ? (
-              <span className="muted">Nenhum log registrado ainda.</span>
-            ) : (
-              logs.map((l) => (
-                <div
-                  key={l.id}
-                  style={{
-                    color: l.level === 'error' ? '#fca5a5' : l.level === 'warn' ? '#fde68a' : '#cbd5e1',
-                    wordBreak: 'break-word',
-                  }}
-                >
-                  <span style={{ color: '#64748b', marginRight: 6 }}>
-                    [{new Date(l.timestamp).toLocaleTimeString()}]
-                  </span>
-                  <span style={{ color: '#38bdf8', marginRight: 6 }}>[{l.source}]</span>
-                  {l.message}
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        <DiagnosticConsole
+          coreName={session.game.core}
+          usingCustomGgpo={usingCustomGgpo}
+          fbneoShortnameOverride={fbneoShortnameOverride}
+          onShortnameChange={setFbneoShortnameOverride}
+          onRestartCore={() => {
+            setLogs([]);
+            setBootNonce((n) => n + 1);
+          }}
+          logs={logs}
+        />
       )}
 
-      {/* Optional Mobile/Tablet Touch Controls (Stage 8) */}
+      {/* Optional Mobile/Tablet Touch Controls */}
       {showTouch && (
         <div className="touch-pad">
           <div className="row">

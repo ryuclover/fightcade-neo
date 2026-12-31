@@ -1,17 +1,8 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-// @ts-expect-error função da Vercel em JS puro, sem tipos
-import raspar from '../../api/raspar.js';
-
-// Em produção a Vercel serve /api/raspar; localmente quem responde é o próprio Vite.
-const apiLocal = {
-  name: 'api-raspar',
-  configureServer: (s: any) => void s.middlewares.use('/api/raspar', raspar),
-  configurePreviewServer: (s: any) => void s.middlewares.use('/api/raspar', raspar),
-};
 
 export default defineConfig({
-  plugins: [react(), apiLocal],
+  plugins: [react()],
   build: {
     rollupOptions: {
       output: {

@@ -60,11 +60,10 @@ import { AuthModal } from './components/AuthModal.js';
 const ArenaView = lazy(() => import('./components/ArenaView.js').then((m) => ({ default: m.ArenaView })));
 const RomVaultView = lazy(() => import('./components/RomVaultView.js').then((m) => ({ default: m.RomVaultView })));
 const ReplaysView = lazy(() => import('./components/ReplaysView.js').then((m) => ({ default: m.ReplaysView })));
-const ScraperView = lazy(() => import('./components/ScraperView.js').then((m) => ({ default: m.ScraperView })));
 const CompetitiveView = lazy(() => import('./components/CompetitiveView.js').then((m) => ({ default: m.CompetitiveView })));
 import { Bell, Check, Crown, Eye, Lock, RefreshCw, Search, Swords, Users, X } from 'lucide-react';
 
-type ActiveTab = 'home' | 'lobby' | 'vault' | 'replays' | 'competitive' | 'scraper' | 'room' | 'arena';
+type ActiveTab = 'home' | 'lobby' | 'vault' | 'replays' | 'competitive' | 'room' | 'arena';
 
 const CABINET_ASSETS: Record<string, string> = {
   sfiii3n: '/assets/cabinets/sfiii3n.png',
@@ -1144,8 +1143,6 @@ export const App: React.FC = () => {
             }}
           />
         )}
-
-        {tab === 'scraper' && <ScraperView />}
 
         {tab === 'replays' && (
           <ReplaysView

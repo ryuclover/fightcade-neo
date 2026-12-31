@@ -24,10 +24,19 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
+const ALLOWED_HOSTS = new Set(['fightcade-neo.vercel.app', 'localhost:5173', 'localhost:3000']);
+
 export default function handler(req, res) {
-  const hostHeader = req.headers['x-forwarded-host'] || req.headers.host || 'fightcade-neo.vercel.app';
-  const proto = req.headers['x-forwarded-proto'] || 'https';
-  const origin = `${proto}://${hostHeader}`;
+  const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const safeHost =
+    ALLOWED_HOSTS.has(rawHostHeader) || /^fightcade-[a-z0-9-]+\.vercel\.app$/.test(rawHostHeader)
+      ? rawHostHeader
+      : 'fightcade-neo.vercel.app';
+  const proto = safeHost.startsWith('localhost') ? 'http' : 'https';
+  const origin = `${proto}://${safeHost}`;
 
   const rawRoom = String(req.query?.room || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
   const rawGame = String(req.query?.game || 'sfiii3n').trim().toLowerCase();

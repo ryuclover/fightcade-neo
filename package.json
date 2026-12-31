@@ -19,8 +19,5 @@
     "concurrently": "^9.1.2",
     "typescript": "^5.8.2",
     "vitest": "^3.0.8"
-  },
-  "dependencies": {
-    "linkedom": "^0.18.15"
   }
 }

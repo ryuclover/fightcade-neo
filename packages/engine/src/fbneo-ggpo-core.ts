@@ -1,8 +1,55 @@
 import type { BootProgress, EmulatorLogEntry } from './nostalgist-core.js';
 
-const GGPO_CORE_CACHE = 'fightcade-neo-ggpo-core-v1';
+const GGPO_CORE_CACHE = 'fightcade-neo-ggpo-core-v2';
 const CORE_JS_URL = '/cores/fbneo_ggpo.js';
 const CORE_WASM_URL = '/cores/fbneo_ggpo.wasm';
+
+const AUDIO_WORKLET_CODE = `
+class FbneoRingAudioProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.cap = 16384;
+    this.mask = this.cap - 1;
+    this.bufL = new Float32Array(this.cap);
+    this.bufR = new Float32Array(this.cap);
+    this.readPos = 0;
+    this.writePos = 0;
+    this.port.onmessage = (e) => {
+      const data = e.data;
+      if (!data) return;
+      const i16 = new Int16Array(data);
+      const frames = i16.length >> 1;
+      for (let i = 0; i < frames; i++) {
+        const nextW = (this.writePos + 1) & this.mask;
+        if (nextW === this.readPos) {
+          this.readPos = (this.readPos + 1) & this.mask;
+        }
+        this.bufL[this.writePos] = i16[i * 2] / 32768;
+        this.bufR[this.writePos] = i16[i * 2 + 1] / 32768;
+        this.writePos = nextW;
+      }
+    };
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0];
+    if (!out || out.length === 0) return true;
+    const chL = out[0];
+    const chR = out[1] || out[0];
+    for (let i = 0; i < chL.length; i++) {
+      if (this.readPos !== this.writePos) {
+        chL[i] = this.bufL[this.readPos];
+        chR[i] = this.bufR[this.readPos];
+        this.readPos = (this.readPos + 1) & this.mask;
+      } else {
+        chL[i] = 0;
+        chR[i] = 0;
+      }
+    }
+    return true;
+  }
+}
+registerProcessor('fbneo-ring-audio', FbneoRingAudioProcessor);
+`;
 
 interface EmscriptenGgpoModule {
   FS: {
@@ -169,10 +216,13 @@ export class FBNeoGgpoCore {
   private ctx: CanvasRenderingContext2D | null = null;
   private imgData: ImageData | null = null;
   private audioCtx: AudioContext | null = null;
+  private audioWorkletNode: AudioWorkletNode | null = null;
+  private audioWorkletUrl: string | null = null;
+  private audioGain: GainNode | null = null;
+  private audioStreamDest: MediaStreamAudioDestinationNode | null = null;
   private audioNextTime = 0;
   private muted = false;
   private sampleRate = 48000;
-  private jsBlobUrl: string | null = null;
 
   public async launch(options: GgpoCoreLaunchOptions): Promise<void> {
     this.destroy();
@@ -252,11 +302,36 @@ export class FBNeoGgpoCore {
       `Core FBNeo GGPO pronto em ${((performance.now() - t0) / 1000).toFixed(2)}s! Vídeo ${mod._fc_get_video_width()}x${mod._fc_get_video_height()} | Audio ${this.sampleRate}Hz | State=${stateMb}MB (in-WASM ring buffer).`
     );
 
-    // Initialize low-latency WebAudio output
+    // Initialize low-latency WebAudio output (AudioWorklet ring buffer with automatic fallback)
     try {
       const AudioCtor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.audioCtx = new AudioCtor({ sampleRate: this.sampleRate, latencyHint: 'interactive' });
+      this.audioGain = this.audioCtx.createGain();
+      this.audioGain.gain.value = this.muted ? 0 : 1;
+      this.audioGain.connect(this.audioCtx.destination);
+      try {
+        this.audioStreamDest = this.audioCtx.createMediaStreamDestination();
+        this.audioGain.connect(this.audioStreamDest);
+      } catch {
+        this.audioStreamDest = null;
+      }
       this.audioNextTime = this.audioCtx.currentTime + 0.04;
+
+      if (this.audioCtx.audioWorklet) {
+        try {
+          const blob = new Blob([AUDIO_WORKLET_CODE], { type: 'application/javascript' });
+          this.audioWorkletUrl = URL.createObjectURL(blob);
+          await this.audioCtx.audioWorklet.addModule(this.audioWorkletUrl);
+          this.audioWorkletNode = new AudioWorkletNode(this.audioCtx, 'fbneo-ring-audio', {
+            numberOfInputs: 0,
+            numberOfOutputs: 1,
+            outputChannelCount: [2],
+          });
+          this.audioWorkletNode.connect(this.audioGain);
+        } catch {
+          this.audioWorkletNode = null;
+        }
+      }
     } catch {
       this.audioCtx = null;
     }
@@ -312,6 +387,13 @@ export class FBNeoGgpoCore {
 
     const ptr = this.mod._fc_get_audio_ptr();
     const i16Start = ptr >> 1;
+
+    if (this.audioWorkletNode) {
+      const slice = this.mod.HEAP16.slice(i16Start, i16Start + frames * 2);
+      this.audioWorkletNode.port.postMessage(slice.buffer, [slice.buffer]);
+      return;
+    }
+
     const buf = this.audioCtx.createBuffer(2, frames, this.sampleRate);
     const chL = buf.getChannelData(0);
     const chR = buf.getChannelData(1);
@@ -323,13 +405,17 @@ export class FBNeoGgpoCore {
 
     const src = this.audioCtx.createBufferSource();
     src.buffer = buf;
-    src.connect(this.audioCtx.destination);
+    src.connect(this.audioGain ?? this.audioCtx.destination);
     const now = this.audioCtx.currentTime;
     if (this.audioNextTime < now || this.audioNextTime > now + 0.14) {
       this.audioNextTime = now + 0.025;
     }
     src.start(this.audioNextTime);
     this.audioNextTime += frames / this.sampleRate;
+  }
+
+  public getAudioStream(): MediaStream | null {
+    return this.audioStreamDest?.stream ?? null;
   }
 
   public resumeAudio(): void {
@@ -340,6 +426,9 @@ export class FBNeoGgpoCore {
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
+    if (this.audioGain) {
+      this.audioGain.gain.value = muted ? 0 : 1;
+    }
   }
 
   /** Saves current emulator RAM into an in-WASM rollback slot (0..11) in <1ms! */
@@ -364,13 +453,23 @@ export class FBNeoGgpoCore {
       // ignore
     }
     this.mod = null;
+    if (this.audioWorkletNode) {
+      try {
+        this.audioWorkletNode.disconnect();
+      } catch {
+        // ignore
+      }
+      this.audioWorkletNode = null;
+    }
+    if (this.audioWorkletUrl) {
+      URL.revokeObjectURL(this.audioWorkletUrl);
+      this.audioWorkletUrl = null;
+    }
+    this.audioGain = null;
+    this.audioStreamDest = null;
     if (this.audioCtx) {
       void this.audioCtx.close().catch(() => {});
       this.audioCtx = null;
-    }
-    if (this.jsBlobUrl) {
-      URL.revokeObjectURL(this.jsBlobUrl);
-      this.jsBlobUrl = null;
     }
     this.imgData = null;
   }

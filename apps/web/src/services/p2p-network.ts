@@ -764,6 +764,7 @@ export class P2PRoomSession {
   private resetAction: MessageAction<{ by: string }> | null = null;
   private syncStateAction: MessageAction<Blob> | null = null;
   private screenSigAction: MessageAction<{ sig: number[]; ts: number }> | null = null;
+  private ggpoChecksumAction: MessageAction<{ frame: number; csum: number }> | null = null;
   private rankedResultAction: MessageAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }> | null = null;
 
   public onStateChange?: (room: RoomState) => void;
@@ -793,6 +794,7 @@ export class P2PRoomSession {
   public onRemotePauseState?: (paused: boolean, byNickname: string) => void;
   public onRemoteRestartMatch?: (byNickname: string) => void;
   public onSyncStateReceived?: (stateBytes: Uint8Array, frame: number) => void;
+  public onRemoteGgpoChecksum?: (frame: number, csum: number) => void;
   public onRemoteScreenSig?: (sig: number[], ts: number) => void;
   public onRankedResult?: (payload: { winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }) => void;
 
@@ -827,6 +829,7 @@ export class P2PRoomSession {
     const resetAction = room.makeAction<{ by: string }>('rreset');
     const syncStateAction = room.makeAction<Blob>('rsync');
     const screenSigAction = room.makeAction<{ sig: number[]; ts: number }>('rsig');
+    const ggpoChecksumAction = room.makeAction<{ frame: number; csum: number }>('gchk');
     const rankedResultAction = room.makeAction<{ winnerRole: 'p1' | 'p2'; p1Rating: number; p2Rating: number; gameId: string }>('rkres');
 
     this.stateAction = stateAction;
@@ -842,6 +845,7 @@ export class P2PRoomSession {
     this.resetAction = resetAction;
     this.syncStateAction = syncStateAction;
     this.screenSigAction = screenSigAction;
+    this.ggpoChecksumAction = ggpoChecksumAction;
     this.rankedResultAction = rankedResultAction;
 
     const peerIdToMemberId = new Map<string, string>();
@@ -979,6 +983,12 @@ export class P2PRoomSession {
 
     screenSigAction.onMessage(({ sig, ts }) => {
       if (Array.isArray(sig)) this.onRemoteScreenSig?.(sig, ts);
+    });
+
+    ggpoChecksumAction.onMessage(({ frame, csum }) => {
+      if (typeof frame === 'number' && typeof csum === 'number') {
+        this.onRemoteGgpoChecksum?.(frame, csum >>> 0);
+      }
     });
 
     rankedResultAction.onMessage((payload) => {
@@ -1700,6 +1710,10 @@ export class P2PRoomSession {
       return true;
     }
     return false;
+  }
+
+  public sendGgpoChecksum(frame: number, csum: number): void {
+    void this.ggpoChecksumAction?.send({ frame, csum: csum >>> 0 }).catch(() => {});
   }
 
   public broadcastRankedResult(payload: {
