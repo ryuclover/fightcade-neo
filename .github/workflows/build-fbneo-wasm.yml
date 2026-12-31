@@ -59,12 +59,12 @@ jobs:
               LR_OBJS="$LR_OBJS $OUT"
             fi
           done
+          emar rcs /tmp/liblrcommon.a $LR_OBJS
           cp /tmp/FBNeo/src/burner/libretro/fbneo_libretro_emscripten.bc /tmp/libfbneo.a
           em++ -O3 \
             cores/fbneo-wasm/bridge.cpp \
             /tmp/libfbneo.a \
-            $LR_OBJS \
-            -Wl,--allow-multiple-definition \
+            /tmp/liblrcommon.a \
             -o dist-core/fbneo_ggpo.js \
             -s USE_ZLIB=1 \
             -s MODULARIZE=1 \
