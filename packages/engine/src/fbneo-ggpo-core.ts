@@ -166,26 +166,23 @@ export class FBNeoGgpoCore {
     };
 
     options.onProgress?.({ percent: 36, stage: 'Carregando core customizado FBNeo GGPO WASM...', done: false, failed: false });
-    const [jsBlob, wasmBlob] = await Promise.all([
-      fetchWithProgressAndCache(CORE_JS_URL, 'FBNeo GGPO JS', 36, 44, options.onProgress),
-      fetchWithProgressAndCache(CORE_WASM_URL, 'FBNeo GGPO WASM', 44, 72, options.onProgress),
-    ]);
+    const wasmBlob = await fetchWithProgressAndCache(CORE_WASM_URL, 'FBNeo GGPO WASM', 38, 72, options.onProgress);
 
-    if (!jsBlob || !wasmBlob) {
-      throw new Error('Core customizado FBNeo GGPO WASM ainda não disponível na Release.');
+    if (!wasmBlob) {
+      throw new Error('Core customizado FBNeo GGPO WASM ainda não disponível.');
     }
 
     const wasmBytes = new Uint8Array(await wasmBlob.arrayBuffer());
-    this.jsBlobUrl = URL.createObjectURL(jsBlob);
 
     options.onProgress?.({ percent: 76, stage: 'Compilando módulo WebAssembly FBNeo GGPO...', done: false, failed: false });
-    // Dynamic ES module import from local Blob URL (zero network latency!)
-    const factoryMod = (await import(/* @vite-ignore */ this.jsBlobUrl)) as {
+    // Import ES module directly from same-origin static `/cores/fbneo_ggpo.js` (cached by browser/CDN)
+    const factoryMod = (await import(/* @vite-ignore */ CORE_JS_URL)) as {
       default: (cfg: Record<string, unknown>) => Promise<EmscriptenGgpoModule>;
     };
 
     const mod = await factoryMod.default({
       wasmBinary: wasmBytes,
+      locateFile: (f: string) => `/cores/${f}`,
       print: (txt: string) => emit('info', 'fbneo-ggpo', txt),
       printErr: (txt: string) => emit('warn', 'fbneo-ggpo', txt),
     });
