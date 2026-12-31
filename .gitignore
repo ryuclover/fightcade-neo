@@ -16,6 +16,9 @@ coverage/
 .DS_Store
 Thumbs.db
 
+# Downloaded custom WASM core (fetched from GitHub Releases at build time)
+apps/web/public/cores/
+
 # Never commit copyrighted ROMs or save states
 *.zip
 *.7z

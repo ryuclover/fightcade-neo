@@ -11,7 +11,7 @@
     "dev": "concurrently -n web,sig -c cyan,magenta \"npm run dev -w @fightcade-neo/web\" \"npm run dev -w @fightcade-neo/signaling\"",
     "dev:web": "npm run dev -w @fightcade-neo/web",
     "dev:signaling": "npm run dev -w @fightcade-neo/signaling",
-    "build": "npm run build -w @fightcade-neo/shared && npm run build -w @fightcade-neo/netcode && npm run build -w @fightcade-neo/engine && npm run build -w @fightcade-neo/signaling && npm run build -w @fightcade-neo/web",
+    "build": "node scripts/fetch-ggpo-core.mjs && npm run build -w @fightcade-neo/shared && npm run build -w @fightcade-neo/netcode && npm run build -w @fightcade-neo/engine && npm run build -w @fightcade-neo/signaling && npm run build -w @fightcade-neo/web",
     "typecheck": "npm run typecheck -w @fightcade-neo/shared && npm run typecheck -w @fightcade-neo/netcode && npm run typecheck -w @fightcade-neo/engine && npm run typecheck -w @fightcade-neo/signaling && npm run typecheck -w @fightcade-neo/web",
     "test": "vitest run"
   },
