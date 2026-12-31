@@ -122,6 +122,10 @@ export const RoomView: React.FC<RoomViewProps> = ({
   const isLocalHost = room.hostId === selfId;
   const isRankedRoom = room.code.startsWith('RK');
   const hasLocalRom = Boolean(localRomHash) || Boolean(game.builtIn);
+  const romHashMismatch = Boolean(p1?.romHash && p2?.romHash && p1.romHash !== p2.romHash);
+  const mustDownloadAuthoritativeRom = !hasLocalRom || (romHashMismatch && me?.role === 'p2');
+  const romCacheKey =
+    romHashMismatch && p1?.romHash ? `${game.id}:${p1.romHash.slice(0, 12)}` : game.id;
   const hostMember = p1 ?? p2;
   const hostQuery = hostMember?.nickname ? `&host=${encodeURIComponent(hostMember.nickname)}` : '';
   const inviteUrl = `${window.location.origin}/r/${room.code}?game=${room.gameId}${hostQuery}`;
@@ -162,11 +166,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
   }, [p2pRoom, p1?.id, p2?.id]);
 
   // Pre-transfer ephemeral ROM into opponent's RAM while still in the Room (0s wait when clicking Start!)
+  // Also auto-syncs P1's authoritative ROM if both players uploaded different ROM revisions (SHA-256 mismatch)!
   useEffect(() => {
     if (!p2pRoom || !p1 || !p2 || isHostStream || game.builtIn) return;
     let cancelled = false;
 
-    if (hasLocalRom && vault) {
+    if (!mustDownloadAuthoritativeRom && hasLocalRom && vault) {
       let sending = false;
       p2pRoom.onRomRequested = (fromPeerId) => {
         if (sending || cancelled) return;
@@ -221,10 +226,11 @@ export const RoomView: React.FC<RoomViewProps> = ({
       };
     }
 
-    if (!hasLocalRom) {
+    if (mustDownloadAuthoritativeRom) {
       let stopped = false;
       let retry: number | null = null;
-      void getSessionEphemeralRomAsync(game.id).then((cached) => {
+      setPreSyncStatus({ state: 'idle', pct: 0 });
+      void getSessionEphemeralRomAsync(romCacheKey).then((cached) => {
         if (stopped || cancelled) return;
         if (cached) {
           setPreSyncStatus({ state: 'ready', pct: 100 });
@@ -236,14 +242,17 @@ export const RoomView: React.FC<RoomViewProps> = ({
           }
         };
         p2pRoom.onRomReceived = (fName, blob) => {
-          setSessionEphemeralRom(game.id, fName, blob);
+          setSessionEphemeralRom(romCacheKey, fName, blob);
+          if (romCacheKey !== game.id) {
+            setSessionEphemeralRom(game.id, fName, blob);
+          }
           if (!cancelled) {
             setPreSyncStatus({ state: 'ready', pct: 100 });
           }
         };
         p2pRoom.requestEphemeralRom();
         retry = window.setInterval(() => {
-          if (!cancelled && !getSessionEphemeralRom(game.id)) {
+          if (!cancelled && !getSessionEphemeralRom(romCacheKey)) {
             p2pRoom.requestEphemeralRom();
           }
         }, 3000);
@@ -256,7 +265,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
         p2pRoom.onRomReceived = undefined;
       };
     }
-  }, [p2pRoom, p1?.id, p2?.id, isHostStream, hasLocalRom, game.id, game.romName, game.core, game.builtIn, localRomName, vault]);
+  }, [p2pRoom, p1?.id, p2?.id, p1?.romHash, p2?.romHash, isHostStream, hasLocalRom, mustDownloadAuthoritativeRom, romCacheKey, game.id, game.romName, game.core, game.builtIn, localRomName, vault]);
 
   const copyLink = async () => {
     try {
@@ -543,10 +552,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
             }}
           >
             {preSyncStatus.state === 'ready'
-              ? '⚡ ROM sincronizada na RAM — início instantâneo!'
+              ? romHashMismatch
+                ? '⚡ ROMs diferentes detectadas — cópia exata do P1 sincronizada na RAM (0% Desync)!'
+                : '⚡ ROM sincronizada na RAM — início instantâneo!'
               : preSyncStatus.state === 'sending'
-                ? `⚡ Pré-enviando ROM p/ RAM do oponente: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`
-                : `⚡ Pré-carregando ROM na RAM: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`}
+                ? `${romHashMismatch ? '⚠️ ROMs diferentes — enviando cópia do P1' : '⚡ Pré-enviando ROM p/ RAM do oponente'}: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`
+                : `${romHashMismatch ? '⚠️ ROMs diferentes — sincronizando cópia do P1 na RAM' : '⚡ Pré-carregando ROM na RAM'}: ${preSyncStatus.pct}%${preSyncStatus.speedMBps ? ` (${preSyncStatus.speedMBps.toFixed(1)} MB/s)` : ''}${preSyncStatus.etaSec ? ` · ~${preSyncStatus.etaSec}s` : ''}`}
           </div>
         )}
 

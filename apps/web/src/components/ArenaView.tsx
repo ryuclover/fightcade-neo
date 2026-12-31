@@ -107,6 +107,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   const neoCoreRef = useRef<NeoFighterCore | null>(null);
   const wasmCoreRef = useRef<NostalgistWasmCore | null>(null);
   const ggpoCoreRef = useRef<FBNeoGgpoCore | null>(null);
+  const ggpoRestartRef = useRef<((broadcast: boolean) => void) | null>(null);
   const inputMgrRef = useRef<InputManager | null>(null);
   const trainingRef = useRef<TrainingModeController>(new TrainingModeController());
   const audioRef = useRef<ArcadeAudioEngine>(new ArcadeAudioEngine());
@@ -193,7 +194,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
     };
     p2pRoom.onRemoteRestartMatch = (byNickname) => {
-      if (ggpoCoreRef.current) {
+      if (ggpoRestartRef.current) {
+        ggpoRestartRef.current(false);
+        setStatusBanner(`Jogo reiniciado em sincronia GGPO por ${byNickname}!`);
+      } else if (ggpoCoreRef.current) {
         ggpoCoreRef.current.reset();
         setStatusBanner(`Jogo reiniciado por ${byNickname}!`);
       } else if (wasmCoreRef.current?.isRunning()) {
@@ -542,14 +546,31 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         );
 
         setBootProgress({ percent: 15, stage: `Lendo "${session.game.romName}" do IndexedDB...`, done: false, failed: false });
-        let romBlob: Blob | null = await vault.getRomBlob(session.game.romName);
+        const roomP1 = session.room?.members.find((m) => m.role === 'p1');
+        const roomP2 = session.room?.members.find((m) => m.role === 'p2');
+        const romHashMismatch = Boolean(
+          isWasmLockstep && roomP1?.romHash && roomP2?.romHash && roomP1.romHash !== roomP2.romHash
+        );
+        const mustUseHostRom = romHashMismatch && session.localRole === 'p2';
+        const ephemeralCacheKey =
+          romHashMismatch && roomP1?.romHash ? `${session.game.id}:${roomP1.romHash.slice(0, 12)}` : session.game.id;
+
+        let romBlob: Blob | null = mustUseHostRom ? null : await vault.getRomBlob(session.game.romName);
         let ephemeralFileName: string | null = null;
 
-        // If either player (P1 or P2, even after swapping sides!) in Netplay P2P doesn't have the ROM locally,
-        // first check our 1-hour sliding Cache API / RAM cache (survives F5, renews 1h on every match!),
-        // otherwise download it ephemerally via P2P from the peer who has it!
+        if (mustUseHostRom) {
+          pushLog(
+            'warn',
+            'netplay',
+            `ROM local difere da ROM do P1 (SHA-256 ${roomP2?.romHash?.slice(0, 8)} ≠ ${roomP1?.romHash?.slice(0, 8)}) — usando cópia exata do P1 na RAM para 0% desync!`
+          );
+        }
+
+        // If either player (P1 or P2, even after swapping sides!) in Netplay P2P doesn't have the ROM locally
+        // (or has a different ROM revision than P1), first check our 1-hour sliding Cache API / RAM cache,
+        // otherwise download P1's authoritative copy ephemerally via P2P!
         if (!romBlob && isWasmLockstep && session.p2pRoom && session.localRole !== 'spectator') {
-          const cachedEphemeral = await getSessionEphemeralRomAsync(session.game.id);
+          const cachedEphemeral = await getSessionEphemeralRomAsync(ephemeralCacheKey);
           if (cachedEphemeral) {
             romBlob = cachedEphemeral.blob;
             ephemeralFileName = cachedEphemeral.fileName;
@@ -607,7 +628,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               });
               romBlob = received.blob;
               ephemeralFileName = received.fileName;
-              setSessionEphemeralRom(session.game.id, received.fileName, received.blob);
+              setSessionEphemeralRom(ephemeralCacheKey, received.fileName, received.blob);
+              if (ephemeralCacheKey !== session.game.id) {
+                setSessionEphemeralRom(session.game.id, received.fileName, received.blob);
+              }
               pushLog(
                 'info',
                 'netplay',
@@ -785,8 +809,43 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
               // Track earliest mispredicted remote frame to roll back to on next tick
               let pendingRollbackFrame: number | null = null;
+              let resetEpoch = 0;
+
+              const triggerSyncedGgpoRestart = (broadcast: boolean) => {
+                resetEpoch++;
+                remoteReady = false;
+                pendingRollbackFrame = null;
+                accumulator = 0;
+                unackedLocal.length = 0;
+                p1Confirmed.clear();
+                p2Confirmed.clear();
+                remotePredicted.clear();
+                highestContiguousRemoteFrame = -1;
+                remoteAckedLocalFrame = -1;
+                confirmedFrame = -1;
+                currentFrame = 0;
+                if (broadcast) {
+                  p2pRoom.sendRestartMatch(selfName);
+                }
+                pushLog('info', 'ggpo', 'Reinício sincronizado GGPO iniciado — aguardando Frame 0 nos dois PCs...');
+                const myEpoch = resetEpoch;
+                // Drain any in-flight UDP packets from the old epoch before re-running Frame 0 handshake
+                setTimeout(() => {
+                  if (cancelled || myEpoch !== resetEpoch) return;
+                  p2pRoom.sendLockstepReady(localRole);
+                  const retryReset = setInterval(() => {
+                    if (cancelled || remoteReady || myEpoch !== resetEpoch) {
+                      clearInterval(retryReset);
+                      return;
+                    }
+                    p2pRoom.sendLockstepReady(localRole);
+                  }, 300);
+                }, 160);
+              };
+              ggpoRestartRef.current = triggerSyncedGgpoRestart;
 
               p2pRoom.onLockstepInput = (frame, mask) => {
+                if (!remoteReady) return;
                 const remoteMap = localRole === 'p1' ? p2Confirmed : p1Confirmed;
                 if (!remoteMap.has(frame)) {
                   remoteMap.set(frame, mask);
@@ -804,6 +863,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               };
 
               p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame, _entries, sharedDelay) => {
+                if (!remoteReady) return;
                 if (remoteAckFrame > remoteAckedLocalFrame) {
                   remoteAckedLocalFrame = remoteAckFrame;
                   while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
@@ -1011,6 +1071,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 p2pRoom.onGgpoPacket = undefined;
                 p2pRoom.onLockstepReady = undefined;
                 p2pRoom.onUdpChannelState = undefined;
+                ggpoRestartRef.current = null;
                 ggpo.destroy();
                 ggpoCoreRef.current = null;
               };
@@ -2018,7 +2079,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 onMouseDown={(e) => e.stopPropagation()}
                 title="Reiniciar placa arcade (volta para tela inicial / seleção de personagem)"
                 onClick={() => {
-                  if (ggpoCoreRef.current) {
+                  if (ggpoRestartRef.current) {
+                    ggpoRestartRef.current(true);
+                    setStatusBanner('Reiniciando placa em sincronia GGPO (Frame 0)...');
+                  } else if (ggpoCoreRef.current) {
                     ggpoCoreRef.current.reset();
                     session.p2pRoom?.sendRestartMatch(selfName);
                     setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
