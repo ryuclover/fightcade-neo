@@ -174,6 +174,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
     setPausedBy(null);
     setGameFocused(true);
     wasmCoreRef.current?.resume();
+    ggpoCoreRef.current?.resumeAudio();
     if (broadcast && session.p2pRoom) {
       session.p2pRoom.sendPauseState(false, selfName);
     }
@@ -192,7 +193,10 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
       }
     };
     p2pRoom.onRemoteRestartMatch = (byNickname) => {
-      if (wasmCoreRef.current?.isRunning()) {
+      if (ggpoCoreRef.current) {
+        ggpoCoreRef.current.reset();
+        setStatusBanner(`Jogo reiniciado por ${byNickname}!`);
+      } else if (wasmCoreRef.current?.isRunning()) {
         wasmCoreRef.current.restart();
         setStatusBanner(`Jogo reiniciado por ${byNickname}!`);
       } else if (neoCoreRef.current) {
@@ -1938,7 +1942,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 onMouseDown={(e) => e.stopPropagation()}
                 title="Reiniciar placa arcade (volta para tela inicial / seleção de personagem)"
                 onClick={() => {
-                  if (wasmCoreRef.current?.isRunning()) {
+                  if (ggpoCoreRef.current) {
+                    ggpoCoreRef.current.reset();
+                    session.p2pRoom?.sendRestartMatch(selfName);
+                    setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
+                  } else if (wasmCoreRef.current?.isRunning()) {
                     wasmCoreRef.current.restart();
                     session.p2pRoom?.sendRestartMatch(selfName);
                     setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
@@ -2012,6 +2020,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               setMuted(next);
               audioRef.current.setMuted(next);
               wasmCoreRef.current?.setMuted(next);
+              ggpoCoreRef.current?.setMuted(next);
               if (videoRef.current) videoRef.current.muted = next;
             }}
           >
@@ -2135,7 +2144,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             ref={canvasRef}
             tabIndex={0}
             className="stage-canvas"
-            style={{ filter: activeShader.cssFilter, outline: 'none' }}
+            style={{ filter: activeShader.cssFilter, outline: 'none', imageRendering: 'pixelated' }}
           />
         )}
         {!usingWasm && !isHostStreamViewer && <canvas ref={hitboxCanvasRef} className="stage-overlay" />}
