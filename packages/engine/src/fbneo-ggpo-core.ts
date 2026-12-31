@@ -97,7 +97,8 @@ async function fetchWithProgressAndCache(
   label: string,
   startPct: number,
   endPct: number,
-  onProgress?: (p: BootProgress) => void
+  onProgress?: (p: BootProgress) => void,
+  signal?: AbortSignal
 ): Promise<Blob | null> {
   if (typeof caches !== 'undefined') {
     try {
@@ -112,7 +113,7 @@ async function fetchWithProgressAndCache(
     }
   }
 
-  const resp = await fetch(url);
+  const resp = await fetch(url, { signal });
   if (!resp.ok) return null;
 
   const total = Number(resp.headers.get('content-length') ?? 0);
@@ -223,16 +224,26 @@ export class FBNeoGgpoCore {
   private audioNextTime = 0;
   private muted = false;
   private sampleRate = 48000;
+  private launchAbortCtrl: AbortController | null = null;
 
   public async launch(options: GgpoCoreLaunchOptions): Promise<void> {
     this.destroy();
+    const abortCtrl = new AbortController();
+    this.launchAbortCtrl = abortCtrl;
     const t0 = performance.now();
     const emit = (level: EmulatorLogEntry['level'], source: string, message: string) => {
       options.onLog?.({ timestamp: Date.now(), level, source, message });
     };
 
     options.onProgress?.({ percent: 36, stage: 'Carregando core customizado FBNeo GGPO WASM...', done: false, failed: false });
-    const wasmBlob = await fetchWithProgressAndCache(CORE_WASM_URL, 'FBNeo GGPO WASM', 38, 72, options.onProgress);
+    const wasmBlob = await fetchWithProgressAndCache(
+      CORE_WASM_URL,
+      'FBNeo GGPO WASM',
+      38,
+      72,
+      options.onProgress,
+      abortCtrl.signal
+    );
 
     if (!wasmBlob) {
       throw new Error('Core customizado FBNeo GGPO WASM ainda não disponível.');
@@ -447,6 +458,10 @@ export class FBNeoGgpoCore {
   }
 
   public destroy(): void {
+    if (this.launchAbortCtrl) {
+      this.launchAbortCtrl.abort();
+      this.launchAbortCtrl = null;
+    }
     try {
       this.mod?._fc_unload();
     } catch {

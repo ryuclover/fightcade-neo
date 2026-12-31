@@ -37,6 +37,7 @@ import {
   type SaveStateBenchmark,
 } from '@fightcade-neo/netcode';
 import type { LiveRtcTelemetry, P2PRoomSession, StreamQualityPreset } from '../services/p2p-network.js';
+import { startGgpoOnlineSession, startGgpoSoloLoop } from '../services/ggpo-session.js';
 import { DiagnosticConsole } from './DiagnosticConsole.js';
 import {
   Activity,
@@ -776,337 +777,35 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               setUsingCustomGgpo(true);
               setGgpoSyncStatus('pending');
 
-              const initialRtt = session.initialRttMs ?? (await p2pRoom.measurePeerRtt());
-              let liveRttMs = initialRtt ?? 40;
-              if (localRole === 'p1' && initialRtt !== null && autoDelayRef.current) {
-                // With real GGPO rollback, only 2f-3f delay is needed even at 90ms RTT!
-                const autoFrames = Math.max(2, Math.min(4, Math.floor(initialRtt / 2 / 16.66)));
-                delayRef.current = autoFrames;
-                setInputDelay(autoFrames);
+              const ggpoHandle = await startGgpoOnlineSession({
+                ggpo,
+                p2pRoom,
+                inputMgr,
+                localRole,
+                selfName,
+                initialRttMs: session.initialRttMs,
+                getDelay: () => delayRef.current,
+                setDelay: (frames) => {
+                  delayRef.current = frames;
+                  setInputDelay(frames);
+                },
+                isAutoDelay: () => autoDelayRef.current,
+                isPaused: () => pausedRef.current,
+                onUdpActive: setUdpActive,
+                onStatusBanner: setStatusBanner,
+                onSyncStatus: setGgpoSyncStatus,
+                onNetStats: setNetStats,
+                onLog: pushLog,
+              });
+              if (cancelled) {
+                ggpoHandle.stop();
+                ggpo.destroy();
+                return;
               }
-
-              const MAX_ROLLBACK = 8;
-              const RING = 12;
-              const p1Confirmed = new Map<number, number>();
-              const p2Confirmed = new Map<number, number>();
-              const remotePredicted = new Map<number, number>();
-              const unackedLocal: Array<[number, number]> = [];
-              let remoteAckedLocalFrame = -1;
-              let highestContiguousRemoteFrame = -1;
-              let confirmedFrame = -1;
-              let lastRemoteMask = 0;
-              let lastLocalMask = 0;
-              let smoothedFrameAdv = 0;
-              let remoteReady = false;
-              let currentFrame = 0;
-              let nextSendFrame = Math.max(2, delayRef.current);
-              let maxRollbackSeen = 0;
-              let lastRollbackFrames = 0;
-              let totalRollbacks = 0;
-              let lastTime = performance.now();
-              let accumulator = 0;
-              let fpsFrames = 0;
-              let fpsTimer = lastTime;
-
-              setUdpActive(p2pRoom.hasOpenUdpChannel());
-              p2pRoom.onUdpChannelState = (ok) => setUdpActive(ok);
-
-              // Track earliest mispredicted remote frame to roll back to on next tick
-              let pendingRollbackFrame: number | null = null;
-              let resetEpoch = 0;
-
-              const triggerSyncedGgpoRestart = (broadcast: boolean) => {
-                resetEpoch++;
-                remoteReady = false;
-                pendingRollbackFrame = null;
-                accumulator = 0;
-                unackedLocal.length = 0;
-                p1Confirmed.clear();
-                p2Confirmed.clear();
-                remotePredicted.clear();
-                highestContiguousRemoteFrame = -1;
-                remoteAckedLocalFrame = -1;
-                confirmedFrame = -1;
-                currentFrame = 0;
-                if (broadcast) {
-                  p2pRoom.sendRestartMatch(selfName);
-                }
-                pushLog('info', 'ggpo', 'Reinício sincronizado GGPO iniciado — aguardando Frame 0 nos dois PCs...');
-                const myEpoch = resetEpoch;
-                // Drain any in-flight UDP packets from the old epoch before re-running Frame 0 handshake
-                setTimeout(() => {
-                  if (cancelled || myEpoch !== resetEpoch) return;
-                  p2pRoom.sendLockstepReady(localRole);
-                  const retryReset = setInterval(() => {
-                    if (cancelled || remoteReady || myEpoch !== resetEpoch) {
-                      clearInterval(retryReset);
-                      return;
-                    }
-                    p2pRoom.sendLockstepReady(localRole);
-                  }, 300);
-                }, 160);
-              };
-              ggpoRestartRef.current = triggerSyncedGgpoRestart;
-
-              p2pRoom.onLockstepInput = (frame, mask) => {
-                if (!remoteReady) return;
-                const remoteMap = localRole === 'p1' ? p2Confirmed : p1Confirmed;
-                if (!remoteMap.has(frame)) {
-                  remoteMap.set(frame, mask);
-                  lastRemoteMask = mask;
-                  // Check if we already simulated `frame` with a wrong prediction -> schedule GGPO rollback!
-                  if (frame < currentFrame && remotePredicted.has(frame) && remotePredicted.get(frame) !== mask) {
-                    if (pendingRollbackFrame === null || frame < pendingRollbackFrame) {
-                      pendingRollbackFrame = frame;
-                    }
-                  }
-                }
-                while (remoteMap.has(highestContiguousRemoteFrame + 1)) {
-                  highestContiguousRemoteFrame++;
-                }
-              };
-
-              p2pRoom.onGgpoPacket = (remoteAckFrame, remoteCurrentFrame, _entries, sharedDelay) => {
-                if (!remoteReady) return;
-                if (remoteAckFrame > remoteAckedLocalFrame) {
-                  remoteAckedLocalFrame = remoteAckFrame;
-                  while (unackedLocal.length > 0 && unackedLocal[0][0] <= remoteAckedLocalFrame) {
-                    unackedLocal.shift();
-                  }
-                }
-                if (localRole === 'p2' && sharedDelay >= 2 && sharedDelay <= 6 && sharedDelay !== delayRef.current) {
-                  delayRef.current = sharedDelay;
-                  setInputDelay(sharedDelay);
-                }
-                const oneWayFrames = (liveRttMs / 2) / 16.6667;
-                const instantAdv = currentFrame - (remoteCurrentFrame + oneWayFrames);
-                smoothedFrameAdv = smoothedFrameAdv * 0.85 + instantAdv * 0.15;
-              };
-
-              p2pRoom.onLockstepReady = (role) => {
-                if (role !== localRole && !remoteReady) {
-                  remoteReady = true;
-                  ggpo.reset();
-                  // Both P1 & P2 MUST start with the exact same initial frame window (0..2 pre-confirmed, send from frame 3!)
-                  const INIT_DELAY = 3;
-                  delayRef.current = INIT_DELAY;
-                  setInputDelay(INIT_DELAY);
-                  currentFrame = 0;
-                  confirmedFrame = INIT_DELAY - 1;
-                  nextSendFrame = INIT_DELAY;
-                  unackedLocal.length = 0;
-                  p1Confirmed.clear();
-                  p2Confirmed.clear();
-                  remotePredicted.clear();
-                  for (let f = 0; f < INIT_DELAY; f++) {
-                    p1Confirmed.set(f, 0);
-                    p2Confirmed.set(f, 0);
-                  }
-                  highestContiguousRemoteFrame = INIT_DELAY - 1;
-                  remoteAckedLocalFrame = INIT_DELAY - 1;
-                  p2pRoom.sendLockstepReady(localRole);
-                  pushLog(
-                    'info',
-                    'ggpo',
-                    `GGPO ROLLBACK REAL ATIVO (${localRole.toUpperCase()})! Reset Frame 0 | Delay=${INIT_DELAY}f | MaxRollback=${MAX_ROLLBACK}f | UDP=${String(p2pRoom.hasOpenUdpChannel())}`
-                  );
-                  setStatusBanner(
-                    `GGPO ROLLBACK REAL — ${localRole.toUpperCase()} • Delay ${INIT_DELAY}f • 0% Desync`
-                  );
-                }
-              };
-
-              const readyPing = setInterval(() => {
-                if (cancelled || remoteReady) {
-                  clearInterval(readyPing);
-                  return;
-                }
-                p2pRoom.sendLockstepReady(localRole);
-              }, 400);
-              p2pRoom.sendLockstepReady(localRole);
-
-              const rttTimer = setInterval(() => {
-                void p2pRoom.measurePeerRtt().then((ms) => {
-                  if (ms !== null) {
-                    liveRttMs = ms;
-                    setNetStats((prev) => ({
-                      ...prev,
-                      rttMs: ms,
-                      inputDelay: delayRef.current,
-                      rollbackFrames: lastRollbackFrames,
-                      maxRollbackSeen,
-                      frameAdvantage: Math.round(smoothedFrameAdv),
-                    }));
-                  }
-                });
-              }, 1500);
-
-              const localChecksums = new Map<number, number>();
-              p2pRoom.onRemoteGgpoChecksum = (remFrame, remCsum) => {
-                if (cancelled || !remoteReady) return;
-                let localCsum = localChecksums.get(remFrame);
-                if (localCsum === undefined && remFrame >= confirmedFrame - RING + 2 && remFrame <= confirmedFrame) {
-                  localCsum = ggpo.slotChecksum(remFrame % RING);
-                }
-                if (localCsum === undefined) return;
-                if (localCsum === remCsum) {
-                  setGgpoSyncStatus('ok');
-                  setNetStats((prev) => (prev.desyncDetected ? { ...prev, desyncDetected: false } : prev));
-                } else {
-                  setGgpoSyncStatus('desync');
-                  setNetStats((prev) => ({ ...prev, desyncDetected: true }));
-                  pushLog(
-                    'warn',
-                    'ggpo-desync',
-                    `Divergência de checksum no frame #${remFrame}: local=${localCsum.toString(16).padStart(8, '0')} vs remoto=${remCsum.toString(16).padStart(8, '0')}`
-                  );
-                }
-              };
-
-              const diagTimer = setInterval(() => {
-                if (cancelled || !remoteReady) return;
-                const slot = Math.max(0, confirmedFrame) % RING;
-                const csumNum = confirmedFrame >= 0 ? ggpo.slotChecksum(slot) : 0;
-                const csum = csumNum.toString(16).padStart(8, '0');
-                if (confirmedFrame >= 0) {
-                  localChecksums.set(confirmedFrame, csumNum);
-                  if (localChecksums.size > 20) {
-                    const oldest = localChecksums.keys().next().value;
-                    if (oldest !== undefined) localChecksums.delete(oldest);
-                  }
-                  p2pRoom.sendGgpoChecksum(confirmedFrame, csumNum);
-                }
-                pushLog(
-                  'info',
-                  'ggpo-diag',
-                  `role=${localRole} curF=${currentFrame} confF=${confirmedFrame} adv=${smoothedFrameAdv.toFixed(1)}f rtt=${liveRttMs}ms delay=${delayRef.current}f | rollbacks=${totalRollbacks} (max ${maxRollbackSeen}f) | csum@${confirmedFrame}=${csum}`
-                );
-              }, 4000);
-
-              const BASE_STEP_MS = 1000 / 60;
-              let ggpoRaf = 0;
-              const ggpoLoop = (now: number) => {
-                if (cancelled) return;
-                const dt = Math.min(50, now - lastTime);
-                lastTime = now;
-
-                if (remoteReady && !pausedRef.current) {
-                  ggpo.resumeAudio();
-                  // Fightcade Time Sync: micro-adjust pacing when ahead of opponent
-                  const stepMs =
-                    smoothedFrameAdv > 1.2
-                      ? BASE_STEP_MS + 0.8
-                      : smoothedFrameAdv < -1.2
-                        ? BASE_STEP_MS - 0.8
-                        : BASE_STEP_MS;
-                  accumulator += dt;
-
-                  // 1. Perform instant in-WASM GGPO Rollback if a misprediction arrived!
-                  if (pendingRollbackFrame !== null) {
-                    const rbFrom = Math.max(confirmedFrame, pendingRollbackFrame);
-                    pendingRollbackFrame = null;
-                    if (rbFrom < currentFrame && currentFrame - rbFrom <= MAX_ROLLBACK) {
-                      const depth = currentFrame - rbFrom;
-                      if (ggpo.loadSlot(rbFrom % RING)) {
-                        for (let f = rbFrom; f < currentFrame; f++) {
-                          const p1m = p1Confirmed.get(f) ?? (localRole === 'p1' ? lastLocalMask : lastRemoteMask);
-                          const p2m = p2Confirmed.get(f) ?? (localRole === 'p2' ? lastLocalMask : lastRemoteMask);
-                          if (localRole === 'p1') remotePredicted.set(f, p2m);
-                          else remotePredicted.set(f, p1m);
-                          ggpo.saveSlot(f % RING);
-                          ggpo.runFrame(p1m, p2m, true); // silent re-simulation!
-                        }
-                        lastRollbackFrames = depth;
-                        if (depth > maxRollbackSeen) maxRollbackSeen = depth;
-                        totalRollbacks++;
-                      }
-                    }
-                  }
-
-                  while (accumulator >= stepMs) {
-                    accumulator -= stepMs;
-                    const activeDelay = Math.max(2, delayRef.current);
-
-                    // 2. Poll local input & broadcast GGPO ACK sliding window
-                    const localMaskNow = inputMgr.poll();
-                    const inputChanged = localMaskNow !== lastLocalMask;
-                    lastLocalMask = localMaskNow;
-                    while (nextSendFrame <= currentFrame + activeDelay) {
-                      if (localRole === 'p1') p1Confirmed.set(nextSendFrame, localMaskNow);
-                      else p2Confirmed.set(nextSendFrame, localMaskNow);
-                      unackedLocal.push([nextSendFrame, localMaskNow]);
-                      if (unackedLocal.length > 24) unackedLocal.shift();
-                      const ackToSend = Math.max(0, highestContiguousRemoteFrame);
-                      const batchCopy = [...unackedLocal];
-                      p2pRoom.sendGgpoInputBatch(ackToSend, currentFrame, batchCopy, activeDelay);
-                      if (inputChanged) {
-                        const curF = currentFrame;
-                        setTimeout(() => {
-                          if (!cancelled) {
-                            p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), curF, batchCopy, delayRef.current);
-                          }
-                        }, 8);
-                      }
-                      nextSendFrame++;
-                    }
-
-                    // 3. Advance confirmedFrame watermark & prune old maps
-                    while (p1Confirmed.has(confirmedFrame + 1) && p2Confirmed.has(confirmedFrame + 1)) {
-                      confirmedFrame++;
-                      const prune = confirmedFrame - RING;
-                      if (prune >= 0) {
-                        p1Confirmed.delete(prune);
-                        p2Confirmed.delete(prune);
-                        remotePredicted.delete(prune);
-                      }
-                    }
-
-                    // 4. Hard-cap prediction window at MAX_ROLLBACK (8f): NEVER desync on network spikes!
-                    if (currentFrame - confirmedFrame >= MAX_ROLLBACK) {
-                      if (unackedLocal.length > 0) {
-                        p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), currentFrame, [...unackedLocal], activeDelay);
-                        p2pRoom.sendLockstepBatch([...unackedLocal], true);
-                      }
-                      accumulator = 0;
-                      break;
-                    }
-
-                    // 5. Save pre-frame snapshot in WASM ring buffer & execute 1 synchronous retro_run()!
-                    ggpo.saveSlot(currentFrame % RING);
-                    const p1m = p1Confirmed.get(currentFrame) ?? (localRole === 'p1' ? localMaskNow : lastRemoteMask);
-                    const p2m = p2Confirmed.get(currentFrame) ?? (localRole === 'p2' ? localMaskNow : lastRemoteMask);
-                    if (localRole === 'p1' && !p2Confirmed.has(currentFrame)) remotePredicted.set(currentFrame, p2m);
-                    if (localRole === 'p2' && !p1Confirmed.has(currentFrame)) remotePredicted.set(currentFrame, p1m);
-
-                    ggpo.runFrame(p1m, p2m, false);
-                    currentFrame++;
-                    fpsFrames++;
-                  }
-                } else {
-                  accumulator = 0;
-                }
-
-                if (now - fpsTimer >= 1000) {
-                  const measured = fpsFrames;
-                  fpsFrames = 0;
-                  fpsTimer = now;
-                  setNetStats((prev) => ({ ...prev, fps: measured, inputDelay: delayRef.current }));
-                }
-
-                ggpoRaf = requestAnimationFrame(ggpoLoop);
-              };
-              ggpoRaf = requestAnimationFrame(ggpoLoop);
+              ggpoRestartRef.current = ggpoHandle.restartSynced;
 
               lockstepCleanup = () => {
-                cancelAnimationFrame(ggpoRaf);
-                clearInterval(readyPing);
-                clearInterval(rttTimer);
-                clearInterval(diagTimer);
-                p2pRoom.onLockstepInput = undefined;
-                p2pRoom.onGgpoPacket = undefined;
-                p2pRoom.onLockstepReady = undefined;
-                p2pRoom.onUdpChannelState = undefined;
-                p2pRoom.onRemoteGgpoChecksum = undefined;
+                ggpoHandle.stop();
                 ggpoRestartRef.current = null;
                 setUsingCustomGgpo(false);
                 ggpo.destroy();
@@ -1142,40 +841,16 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               setUsingCustomGgpo(true);
               setStatusBanner(`FBNEO GGPO ATIVO — ${session.game.title} (${effectiveFileName}) • 60 FPS`);
 
-              const STEP_MS = 1000 / 60;
-              let lastTime = performance.now();
-              let accumulator = 0;
-              let fpsFrames = 0;
-              let fpsTimer = lastTime;
-              let soloRaf = 0;
-
-              const soloLoop = (now: number) => {
-                if (cancelled) return;
-                const dt = Math.min(50, Math.max(0, now - lastTime));
-                lastTime = now;
-                if (!pausedRef.current) {
-                  accumulator += dt;
-                  while (accumulator >= STEP_MS) {
-                    accumulator -= STEP_MS;
-                    const p1Mask = inputMgr.poll();
-                    ggpo.runFrame(p1Mask, 0, false);
-                    fpsFrames++;
-                  }
-                } else {
-                  accumulator = 0;
-                }
-                if (now - fpsTimer >= 1000) {
-                  const measured = fpsFrames;
-                  fpsFrames = 0;
-                  fpsTimer = now;
-                  setNetStats((prev) => ({ ...prev, fps: measured }));
-                }
-                soloRaf = requestAnimationFrame(soloLoop);
-              };
-              soloRaf = requestAnimationFrame(soloLoop);
+              const stopSolo = startGgpoSoloLoop({
+                ggpo,
+                inputMgr,
+                isPaused: () => pausedRef.current,
+                onFps: (fps) => setNetStats((prev) => ({ ...prev, fps })),
+              });
 
               lockstepCleanup = () => {
-                cancelAnimationFrame(soloRaf);
+                stopSolo();
+                setUsingCustomGgpo(false);
                 ggpo.destroy();
                 ggpoCoreRef.current = null;
               };

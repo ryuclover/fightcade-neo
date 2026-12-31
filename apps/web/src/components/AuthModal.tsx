@@ -151,11 +151,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     onClose();
   };
 
+  React.useEffect(() => {
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [onClose]);
+
   const displayNick = nickname.trim() || currentAccount.nickname || 'Fighter';
   const displayHandle = (username.trim() || currentAccount.username || 'player').replace(/^@/, '');
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Conta e Perfil" onClick={onClose}>
       <div
         className="modal-card col"
         style={{

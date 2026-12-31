@@ -67,6 +67,15 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, o
     return () => window.removeEventListener('keydown', onKey);
   }, [listeningBtn]);
 
+  useEffect(() => {
+    if (listeningBtn) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onEsc);
+    return () => window.removeEventListener('keydown', onEsc);
+  }, [listeningBtn, onClose]);
+
   const handleSave = () => {
     saveInputProfile(profile, gameId);
     saveInputProfile(profile);
@@ -75,7 +84,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, o
   };
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="Controles Competitivos e SOCD" onClick={onClose}>
       <div className="modal-card col" onClick={(e) => e.stopPropagation()}>
         <div className="between">
           <div className="row">

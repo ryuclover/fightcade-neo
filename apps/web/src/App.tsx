@@ -47,7 +47,9 @@ import {
   fetchCloudSocialState,
   fetchCurrentSupabaseProfile,
   sendCloudDirectMessage,
+  isUuid,
   sendCloudFriendRequest,
+  submitRankedResultCloud,
   updateSupabaseProfile,
 } from './services/supabase-client.js';
 import { HomeView, type SavedFriend } from './components/HomeView.js';
@@ -381,6 +383,41 @@ export const App: React.FC = () => {
       if (!curr) return;
       const myMember = curr.members.find((m) => m.id === profile.id);
       if (!myMember || myMember.role === 'spectator') return;
+      const p1 = curr.members.find((m) => m.role === 'p1');
+      const p2 = curr.members.find((m) => m.role === 'p2');
+      const winnerId = winnerRole === 'p1' ? p1?.id : p2?.id;
+
+      // Server-authoritative anti-cheat Ranked flow when both players have verified Supabase accounts
+      if (!profile.isGuest && p1 && p2 && winnerId && isUuid(p1.id) && isUuid(p2.id)) {
+        void submitRankedResultCloud({
+          roomCode: curr.code,
+          gameId,
+          p1Id: p1.id,
+          p2Id: p2.id,
+          winnerId,
+        }).then((res) => {
+          if (!res.ok) {
+            setToast(`Ranked: ${res.error}`);
+            return;
+          }
+          if (res.data.status === 'applied') {
+            void fetchCurrentSupabaseProfile().then((fresh) => {
+              if (fresh) {
+                setProfile(fresh);
+                saveCurrentAccount(fresh);
+              }
+            });
+            setToast('🏆 Resultado Ranked validado no servidor (Glicko-2 atualizado)!');
+          } else if (res.data.status === 'pending_opponent') {
+            setToast('Voto Ranked registrado — aguardando confirmação do oponente.');
+          } else if (res.data.status === 'disputed') {
+            setToast('⚠️ Divergência no resultado Ranked — ELO não alterado.');
+          }
+        });
+        return;
+      }
+
+      // Local / Guest fallback (offline or unverified accounts)
       const iWon = myMember.role === winnerRole;
       const myCurrent = profile.ratings[gameId] ?? createInitialRating();
       const oppRating = myMember.role === 'p1' ? p2Rating : p1Rating;
@@ -395,7 +432,6 @@ export const App: React.FC = () => {
       };
       setProfile(updatedAccount);
       saveCurrentAccount(updatedAccount);
-      void updateSupabaseProfile(updatedAccount);
       setToast(
         iWon
           ? `🏆 Vitória Ranked! +${Math.max(1, delta)} ELO → ${nextRating.rating} (Rank ${nextRating.tier})`

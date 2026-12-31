@@ -27,6 +27,16 @@ export function isUuid(id: string): boolean {
   return UUID_RE.test(id);
 }
 
+const DEFAULT_AVATAR = '/assets/avatars/avatar_0.png';
+export function sanitizeAvatarSrc(src?: string | null): string {
+  if (typeof src !== 'string') return DEFAULT_AVATAR;
+  const trimmed = src.trim().slice(0, 120);
+  if (/^\/assets\/avatars\/[a-zA-Z0-9._-]+\.(png|jpg|jpeg|webp)$/.test(trimmed)) {
+    return trimmed;
+  }
+  return DEFAULT_AVATAR;
+}
+
 interface ProfileRow {
   id: string;
   username: string;
@@ -115,7 +125,7 @@ export async function signUpWithSupabase(input: {
 
   const cleanNickname = (input.nickname.trim() || cleanUser).slice(0, 32);
   const cleanCountry = input.country || 'BR';
-  const cleanAvatar = input.avatarSrc || '/assets/avatars/avatar_0.png';
+  const cleanAvatar = sanitizeAvatarSrc(input.avatarSrc);
   const cleanBio = (input.bio.trim() || 'Pronto para FT5!').slice(0, 160);
   const cleanFavChar = (input.favoriteChar.trim() || 'Ken').slice(0, 32);
 
@@ -233,7 +243,7 @@ export async function signInWithSupabase(
       username,
       nickname: typeof meta.nickname === 'string' && meta.nickname.trim() ? meta.nickname.trim().slice(0, 32) : baseUser || username,
       country: typeof meta.country === 'string' && meta.country.trim() ? meta.country.trim().slice(0, 8) : 'BR',
-      avatar_src: typeof meta.avatar_src === 'string' && meta.avatar_src.trim() ? meta.avatar_src.trim() : '/assets/avatars/avatar_0.png',
+      avatar_src: sanitizeAvatarSrc(typeof meta.avatar_src === 'string' ? meta.avatar_src : null),
       bio: typeof meta.bio === 'string' && meta.bio.trim() ? meta.bio.trim().slice(0, 160) : 'Pronto para FT5!',
       favorite_char: typeof meta.favorite_char === 'string' && meta.favorite_char.trim() ? meta.favorite_char.trim().slice(0, 32) : 'Ken',
     })
@@ -251,19 +261,23 @@ export async function signOutSupabase(): Promise<void> {
   await supabase.auth.signOut();
 }
 
-export async function updateSupabaseProfile(account: UserAccount): Promise<void> {
-  if (!supabase || account.isGuest || !isUuid(account.id)) return;
-  await supabase
+export async function updateSupabaseProfile(account: UserAccount): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || account.isGuest || !isUuid(account.id)) return { ok: false };
+  const { error } = await supabase
     .from('profiles')
     .update({
       nickname: account.nickname.slice(0, 32),
       country: account.country.slice(0, 4),
-      avatar_src: account.avatarSrc.slice(0, 120),
+      avatar_src: sanitizeAvatarSrc(account.avatarSrc),
       bio: account.bio.slice(0, 160),
       favorite_char: account.favoriteChar.slice(0, 32),
-      ratings: account.ratings,
     })
     .eq('id', account.id);
+  if (error) {
+    console.warn('[supabase] Falha ao atualizar perfil:', error.message);
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }
 
 export async function fetchCloudSocialState(userId: string): Promise<{
@@ -363,23 +377,33 @@ export async function fetchCloudSocialState(userId: string): Promise<{
   return { friends, friendRequests, directMessages };
 }
 
-export async function sendCloudFriendRequest(requesterId: string, addresseeId: string): Promise<void> {
-  if (!supabase || !isUuid(requesterId) || !isUuid(addresseeId)) return;
-  await supabase.from('friendships').insert({
+export async function sendCloudFriendRequest(requesterId: string, addresseeId: string): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !isUuid(requesterId) || !isUuid(addresseeId)) return { ok: false };
+  const { error } = await supabase.from('friendships').insert({
     requester_id: requesterId,
     addressee_id: addresseeId,
     status: 'pending',
   });
+  if (error) {
+    console.warn('[supabase] Falha ao enviar pedido de amizade:', error.message);
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }
 
-export async function acceptCloudFriendRequest(requesterId: string, addresseeId: string): Promise<void> {
-  if (!supabase || !isUuid(requesterId) || !isUuid(addresseeId)) return;
-  await supabase
+export async function acceptCloudFriendRequest(requesterId: string, addresseeId: string): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !isUuid(requesterId) || !isUuid(addresseeId)) return { ok: false };
+  const { error } = await supabase
     .from('friendships')
     .update({ status: 'accepted' })
     .eq('requester_id', requesterId)
     .eq('addressee_id', addresseeId)
     .eq('status', 'pending');
+  if (error) {
+    console.warn('[supabase] Falha ao aceitar amizade:', error.message);
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
 }
 
 export async function deleteCloudFriendship(userId: string, otherId: string): Promise<void> {
@@ -396,11 +420,49 @@ export async function sendCloudDirectMessage(
   senderId: string,
   recipientId: string,
   body: string
-): Promise<void> {
-  if (!supabase || !isUuid(senderId) || !isUuid(recipientId) || !body.trim()) return;
-  await supabase.from('direct_messages').insert({
+): Promise<{ ok: boolean; error?: string }> {
+  if (!supabase || !isUuid(senderId) || !isUuid(recipientId) || !body.trim()) return { ok: false };
+  const { error } = await supabase.from('direct_messages').insert({
     sender_id: senderId,
     recipient_id: recipientId,
     body: body.trim().slice(0, 400),
   });
+  if (error) {
+    console.warn('[supabase] Falha ao enviar DM:', error.message);
+    return { ok: false, error: error.message };
+  }
+  return { ok: true };
+}
+
+export interface RankedSubmissionResponse {
+  status: 'pending_opponent' | 'applied' | 'already_applied' | 'disputed';
+  message?: string;
+  winnerId?: string;
+  p1Rating?: { rating: number; rd: number; volatility: number };
+  p2Rating?: { rating: number; rd: number; volatility: number };
+}
+
+/**
+ * Submits a signed match vote to the server-authoritative `ranked-result` Edge Function.
+ * ELO/Glicko-2 is only applied in Postgres when BOTH P1 and P2 confirm the same winner.
+ */
+export async function submitRankedResultCloud(payload: {
+  roomCode: string;
+  gameId: string;
+  p1Id: string;
+  p2Id: string;
+  winnerId: string;
+}): Promise<{ ok: true; data: RankedSubmissionResponse } | { ok: false; error: string }> {
+  if (!supabase || !isUuid(payload.p1Id) || !isUuid(payload.p2Id) || !isUuid(payload.winnerId)) {
+    return { ok: false, error: 'Contas verificadas necessárias para Ranked na nuvem.' };
+  }
+  const { data, error } = await supabase.functions.invoke<RankedSubmissionResponse>('ranked-result', {
+    body: payload,
+  });
+  if (error || !data) {
+    const msg = error?.message || 'Erro ao enviar resultado Ranked ao servidor.';
+    console.warn('[supabase] ranked-result:', msg);
+    return { ok: false, error: msg };
+  }
+  return { ok: true, data };
 }
