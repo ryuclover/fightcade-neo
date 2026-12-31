@@ -819,30 +819,31 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                 if (role !== localRole && !remoteReady) {
                   remoteReady = true;
                   ggpo.reset();
-                  const initDelay = Math.max(2, Math.min(4, delayRef.current));
-                  delayRef.current = initDelay;
-                  setInputDelay(initDelay);
+                  // Both P1 & P2 MUST start with the exact same initial frame window (0..2 pre-confirmed, send from frame 3!)
+                  const INIT_DELAY = 3;
+                  delayRef.current = INIT_DELAY;
+                  setInputDelay(INIT_DELAY);
                   currentFrame = 0;
-                  confirmedFrame = -1;
-                  nextSendFrame = initDelay;
+                  confirmedFrame = INIT_DELAY - 1;
+                  nextSendFrame = INIT_DELAY;
                   unackedLocal.length = 0;
                   p1Confirmed.clear();
                   p2Confirmed.clear();
                   remotePredicted.clear();
-                  for (let f = 0; f < initDelay; f++) {
+                  for (let f = 0; f < INIT_DELAY; f++) {
                     p1Confirmed.set(f, 0);
                     p2Confirmed.set(f, 0);
                   }
-                  highestContiguousRemoteFrame = initDelay - 1;
-                  remoteAckedLocalFrame = initDelay - 1;
+                  highestContiguousRemoteFrame = INIT_DELAY - 1;
+                  remoteAckedLocalFrame = INIT_DELAY - 1;
                   p2pRoom.sendLockstepReady(localRole);
                   pushLog(
                     'info',
                     'ggpo',
-                    `GGPO ROLLBACK REAL ATIVO (${localRole.toUpperCase()})! Reset Frame 0 | Delay=${initDelay}f | MaxRollback=${MAX_ROLLBACK}f | UDP=${String(p2pRoom.hasOpenUdpChannel())}`
+                    `GGPO ROLLBACK REAL ATIVO (${localRole.toUpperCase()})! Reset Frame 0 | Delay=${INIT_DELAY}f | MaxRollback=${MAX_ROLLBACK}f | UDP=${String(p2pRoom.hasOpenUdpChannel())}`
                   );
                   setStatusBanner(
-                    `GGPO ROLLBACK REAL — ${localRole.toUpperCase()} • Delay ${initDelay}f • 0% Desync`
+                    `GGPO ROLLBACK REAL — ${localRole.toUpperCase()} • Delay ${INIT_DELAY}f • 0% Desync`
                   );
                 }
               };
@@ -965,6 +966,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                     if (currentFrame - confirmedFrame >= MAX_ROLLBACK) {
                       if (unackedLocal.length > 0) {
                         p2pRoom.sendGgpoInputBatch(Math.max(0, highestContiguousRemoteFrame), currentFrame, [...unackedLocal], activeDelay);
+                        p2pRoom.sendLockstepBatch([...unackedLocal], true);
                       }
                       accumulator = 0;
                       break;
