@@ -1659,30 +1659,54 @@ html, body, #root {
 }
 
 .bh-support-card {
-  width: 100%;
+  width: 236px;
+  align-self: flex-end;
+  margin-top: 6px;
   display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(225, 29, 72, 0.12), rgba(15, 23, 42, 0.85));
-  border: 1px solid rgba(244, 63, 94, 0.28);
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 14px;
+  background: linear-gradient(160deg, rgba(225, 29, 72, 0.14) 0%, rgba(15, 20, 34, 0.96) 55%, rgba(10, 13, 22, 0.98) 100%);
+  border: 1px solid rgba(244, 63, 94, 0.32);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
   color: #f1f5f9;
   text-align: left;
   cursor: pointer;
-  transition: border-color 0.18s ease, transform 0.18s ease, background 0.18s ease;
+  transition: border-color 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
 }
 
 .bh-support-card:hover {
-  border-color: rgba(244, 63, 94, 0.55);
-  background: linear-gradient(135deg, rgba(225, 29, 72, 0.18), rgba(15, 23, 42, 0.92));
-  transform: translateY(-1px);
+  border-color: rgba(244, 63, 94, 0.6);
+  box-shadow: 0 14px 32px rgba(225, 29, 72, 0.16);
+  transform: translateY(-2px);
+}
+
+.bh-support-top {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.bh-support-badge {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(244, 63, 94, 0.14);
+  border: 1px solid rgba(244, 63, 94, 0.3);
+  color: #fda4af;
 }
 
 .bh-support-icon {
   width: 34px;
   height: 34px;
-  border-radius: 9px;
+  border-radius: 10px;
   flex-shrink: 0;
   background: rgba(225, 29, 72, 0.18);
   border: 1px solid rgba(244, 63, 94, 0.35);
@@ -1695,38 +1719,61 @@ html, body, #root {
 .bh-support-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
   flex: 1;
 }
 
 .bh-support-copy strong {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 800;
   color: #f8fafc;
 }
 
 .bh-support-copy span {
-  font-size: 11px;
+  font-size: 11.5px;
   color: #94a3b8;
-  line-height: 1.35;
+  line-height: 1.45;
+}
+
+.bh-support-tiers {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.bh-support-tiers span {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #cbd5e1;
 }
 
 .bh-support-cta {
-  flex-shrink: 0;
-  padding: 5px 10px;
-  border-radius: 7px;
+  width: 100%;
+  text-align: center;
+  padding: 8px 12px;
+  border-radius: 8px;
   background: #e11d48;
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.02em;
+  margin-top: 2px;
 }
 
 .bh-support-card-compact {
+  width: 100%;
+  align-self: stretch;
+  flex-direction: row;
+  align-items: center;
   margin-top: auto;
   padding: 10px 11px;
   gap: 9px;
+  border-radius: 10px;
 }
 
 .bh-support-card-compact .bh-support-icon {

@@ -1003,14 +1003,22 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
           {onOpenSupport && (
             <button type="button" className="bh-support-card" onClick={onOpenSupport}>
-              <div className="bh-support-icon">
-                <Heart size={15} fill="#e11d48" />
+              <div className="bh-support-top">
+                <div className="bh-support-icon">
+                  <Heart size={16} fill="#e11d48" />
+                </div>
+                <span className="bh-support-badge">Voluntário</span>
               </div>
               <div className="bh-support-copy">
                 <strong>Apoie o NEOARCADE</strong>
-                <span>100% gratuito e sem anúncios • A partir de R$ 1/mês</span>
+                <span>100% gratuito e sem anúncios. Ajude a manter o projeto online.</span>
               </div>
-              <span className="bh-support-cta">Apoiar</span>
+              <div className="bh-support-tiers">
+                <span>R$ 1</span>
+                <span>R$ 5</span>
+                <span>R$ 25</span>
+              </div>
+              <span className="bh-support-cta">♥ Apoiar o Projeto</span>
             </button>
           )}
         </div>
