@@ -18,13 +18,14 @@ interface CompetitiveViewProps {
   playerName: string;
   rating: GlickoRating;
   onUpdateRating: (next: GlickoRating) => void;
+  onEnterRankedQueue?: () => void;
 }
 
 export const CompetitiveView: React.FC<CompetitiveViewProps> = ({
   game,
   playerName,
   rating,
-  onUpdateRating,
+  onEnterRankedQueue,
 }) => {
   const [trnName, setTrnName] = useState(`${game.shortTitle} Weekly Cup`);
   const [trnFormat, setTrnFormat] = useState<TournamentFormat>('double-elimination');
@@ -34,17 +35,9 @@ export const CompetitiveView: React.FC<CompetitiveViewProps> = ({
     const t = createTournament(`${game.shortTitle} Weekly Cup`, game.id, 'double-elimination', 'ft2', 'ft3');
     t.participants = [
       { id: 'self', nickname: playerName, seed: 1, checkedIn: true },
-      { id: 'p2', nickname: 'Kuroda_BR', seed: 2, checkedIn: true },
-      { id: 'p3', nickname: 'ChunMain99', seed: 3, checkedIn: true },
-      { id: 'p4', nickname: 'KenParryGod', seed: 4, checkedIn: true },
     ];
     return t;
   });
-
-  const handleSimulateRanked = (won: boolean) => {
-    const opp = { ...createInitialRating(), rating: 1520, rd: 90 };
-    onUpdateRating(updateGlicko2(rating, opp, won ? 1 : 0));
-  };
 
   const nameOf = (id: string | null) =>
     tournament.participants.find((p) => p.id === id)?.nickname ?? 'TBD';
@@ -62,13 +55,14 @@ export const CompetitiveView: React.FC<CompetitiveViewProps> = ({
               width: 54,
               height: 54,
               borderRadius: 12,
-              background: 'linear-gradient(135deg, var(--orange), var(--cyan))',
-              color: '#080b12',
+              background: 'linear-gradient(135deg, #fde047 0%, #ca8a04 100%)',
+              color: '#090b10',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               fontSize: 28,
               fontWeight: 900,
+              boxShadow: '0 4px 14px rgba(234, 179, 8, 0.28)',
             }}
           >
             {rating.tier}
@@ -76,18 +70,16 @@ export const CompetitiveView: React.FC<CompetitiveViewProps> = ({
           <div className="col" style={{ gap: 2 }}>
             <strong style={{ fontSize: 16 }}>Ranked Glicko-2 — {game.title}</strong>
             <span className="mono muted">
-              Rating: <strong style={{ color: 'var(--text)' }}>{rating.rating}</strong> (±{rating.rd}) • {rating.wins}V / {rating.losses}D
+              Rating: <strong style={{ color: 'var(--text)' }}>{rating.rating}</strong> (±{rating.rd}) • {rating.wins}V / {rating.losses}D •{' '}
+              <span style={{ color: '#4ade80' }}>Validado via Servidor</span>
             </span>
           </div>
         </div>
-        <div className="row">
-          <button className="btn btn-primary btn-sm" onClick={() => handleSimulateRanked(true)}>
-            <Award size={13} /> Registrar Vitória Ranked
+        {onEnterRankedQueue && (
+          <button className="btn btn-primary btn-sm" onClick={onEnterRankedQueue}>
+            <Award size={13} /> Entrar na Fila Ranked (FT3)
           </button>
-          <button className="btn btn-sm" onClick={() => handleSimulateRanked(false)}>
-            Registrar Derrota Ranked
-          </button>
-        </div>
+        )}
       </div>
 
       {/* Tournament Manager */}

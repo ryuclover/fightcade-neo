@@ -231,7 +231,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                       letterSpacing: '0.04em',
                     }}
                   >
-                    NUVEM + RLS
+                    CONTA NA NUVEM
                   </span>
                 )}
               </div>
@@ -493,7 +493,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   <label className="muted" style={{ fontSize: 11.5, fontWeight: 700, letterSpacing: '0.04em' }}>
                     ESCOLHA SEU AVATAR
                   </label>
-                  <span className="muted mono" style={{ fontSize: 10.5 }}>HD Arcade Portraits</span>
+                  <span className="muted mono" style={{ fontSize: 10.5 }}>Ícones de Perfil</span>
                 </div>
                 <div
                   style={{

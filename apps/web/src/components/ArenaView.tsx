@@ -305,7 +305,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
   };
   const [shader, setShader] = useState<ShaderPreset>('crt-classic');
   const [streamQuality, setStreamQuality] = useState<StreamQualityPreset>('low-latency');
-  const [openMenu, setOpenMenu] = useState<null | 'stream' | 'shader' | 'delay'>(null);
+  const [openMenu, setOpenMenu] = useState<null | 'stream' | 'shader' | 'delay' | 'tools'>(null);
   const [muted, setMuted] = useState(false);
   const [showTouch, setShowTouch] = useState(false);
   const [inputDelay, setInputDelay] = useState(3);
@@ -1592,320 +1592,76 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
 
   const activeShader = BUILTIN_SHADERS[shader];
 
+  const formatKey = (code: string): string => {
+    if (code.startsWith('Key')) return code.slice(3);
+    if (code.startsWith('Digit')) return code.slice(5);
+    const map: Record<string, string> = {
+      ShiftRight: 'Right Shift',
+      ShiftLeft: 'Left Shift',
+      Semicolon: ';',
+      ArrowUp: '↑',
+      ArrowDown: '↓',
+      ArrowLeft: '←',
+      ArrowRight: '→',
+      Space: 'Space',
+    };
+    return map[code] ?? code;
+  };
+
   const setTouchBit = (bit: number, down: boolean) => {
     const cur = (inputMgrRef.current as unknown as { virtualTouchMask?: number })?.virtualTouchMask ?? 0;
     inputMgrRef.current?.setVirtualTouchMask(down ? cur | bit : cur & ~bit);
   };
 
   return (
-    <div className="col" style={{ gap: 12 }}>
-      {/* Top Arena Controls */}
-      <div className="card between">
-        <div className="row">
-          <button className="btn btn-sm" onClick={onExit}><ArrowLeft size={14} /> Voltar</button>
-          <strong>{session.game.title}</strong>
-          <span className="pill pill-cyan">{usingWasm ? `WASM: ${session.game.core}` : '60Hz Engine'}</span>
-          <span className="muted" style={{ fontSize: 12 }}>{statusBanner}</span>
-        </div>
-
-        <div className="row" style={{ gap: 6, flexWrap: 'wrap', position: 'relative' }}>
-          {/* Custom React Dropdowns (immune to RetroArch/Emscripten global listeners that block native <select>!) */}
-          {isWasmLockstep && (
-            <div style={{ position: 'relative' }} onMouseDown={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setOpenMenu((m) => (m === 'delay' ? null : 'delay'))}
-              >
-                Delay: {autoDelay ? `Auto (${inputDelay}f)` : `${inputDelay}f`} ▾
-              </button>
-              {openMenu === 'delay' && (
-                <div
-                  className="card col"
-                  style={{
-                    position: 'absolute',
-                    top: '110%',
-                    left: 0,
-                    zIndex: 50,
-                    minWidth: 190,
-                    padding: 6,
-                    gap: 4,
-                    background: '#11131a',
-                    borderColor: 'var(--border)',
-                    boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
-                  }}
-                >
-                  {(['auto', '2', '3', '4', '5', '6'] as const).map((val) => {
-                    const label =
-                      val === 'auto'
-                        ? `Auto (${inputDelay}f pelo ping)`
-                        : `${val}f (${val === '2' ? '<55ms' : val === '3' ? '55–85ms' : val === '4' ? '85–120ms' : val === '5' ? '120–155ms' : '155ms+'})`;
-                    const active = (val === 'auto' && autoDelay) || (!autoDelay && String(inputDelay) === val);
-                    return (
-                      <button
-                        key={val}
-                        type="button"
-                        className={`btn btn-sm ${active ? 'btn-active' : ''}`}
-                        style={{ justifyContent: 'flex-start' }}
-                        onClick={() => {
-                          if (val === 'auto') {
-                            autoDelayRef.current = true;
-                            setAutoDelay(true);
-                          } else {
-                            const n = Number(val);
-                            autoDelayRef.current = false;
-                            setAutoDelay(false);
-                            delayRef.current = n;
-                            setInputDelay(n);
-                          }
-                          setOpenMenu(null);
-                        }}
-                      >
-                        {label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
-
-          {isWasmLockstep && usingCustomGgpo && (
+    <div className="bh-arena-cinema">
+      {/* V1 CINEMA FLOATING TOP BAR (2 clean pills, zero 11-button clutter) */}
+      <div className="bh-arena-float">
+        <div className="bh-float-pill">
+          <button type="button" className="btn btn-sm" style={{ height: 28 }} onClick={onExit}>
+            <ArrowLeft size={13} /> Voltar
+          </button>
+          <strong style={{ fontSize: 13.5, color: '#ffffff' }}>{session.game.title}</strong>
+          {isWasmLockstep && usingCustomGgpo ? (
             <span
-              className="pill mono"
+              className="mono"
               style={{
-                padding: '4px 10px',
                 fontSize: 11.5,
-                borderColor:
-                  ggpoSyncStatus === 'desync'
-                    ? 'rgba(239, 68, 68, 0.55)'
-                    : 'rgba(34, 197, 94, 0.45)',
-                color: ggpoSyncStatus === 'desync' ? '#fca5a5' : '#86efac',
-                background:
-                  ggpoSyncStatus === 'desync'
-                    ? 'rgba(239, 68, 68, 0.12)'
-                    : 'rgba(34, 197, 94, 0.08)',
+                fontWeight: 700,
+                color: ggpoSyncStatus === 'desync' ? '#fca5a5' : '#4ade80',
               }}
               title="GGPO Rollback determinístico com verificação periódica de checksum FNV-1a da RAM"
             >
               {ggpoSyncStatus === 'desync'
                 ? '⚠ Checksum Divergente'
                 : ggpoSyncStatus === 'ok'
-                  ? '✓ GGPO SYNC OK'
-                  : '⚡ GGPO Rollback'}
+                  ? `✓ GGPO SYNC OK · ${netStats.fps} FPS · ${inputDelay}f`
+                  : `⚡ GGPO · ${netStats.fps} FPS · ${inputDelay}f`}
+            </span>
+          ) : (
+            <span className="mono muted" style={{ fontSize: 11.5 }} title={statusBanner}>
+              {netStats.fps > 0 ? `${netStats.fps} FPS` : statusBanner}
             </span>
           )}
+        </div>
 
-          {isWasmLockstep && !usingCustomGgpo && (
-            <button
-              type="button"
-              className="btn btn-sm"
-              style={{ borderColor: 'rgba(34, 197, 94, 0.45)', color: '#86efac' }}
-              title={
-                session.localRole === 'p1'
-                  ? 'Auto-Sync ativo. Clique para forçar ressincronização imediata!'
-                  : 'Auto-Sync ativo — recebendo sincronização automática do P1'
-              }
-              onClick={() => {
-                if (session.localRole === 'p1') {
-                  manualSyncRef.current?.();
-                  setStatusBanner('Sincronizando estado do jogo com o oponente...');
-                }
-              }}
-            >
-              ⚡ Auto-Sync {syncCount > 0 ? `(${syncCount})` : 'ON'}
-            </button>
-          )}
-
-          {isHostStreamHost && session.p2pRoom && (
-            <div style={{ position: 'relative' }} onMouseDown={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setOpenMenu((m) => (m === 'stream' ? null : 'stream'))}
-              >
-                Stream: {streamQuality === 'low-latency' ? 'Baixa Latência (3.0M)' : streamQuality === 'balanced' ? 'Equilibrado (4.5M)' : 'Alta (7.0M)'} ▾
-              </button>
-              {openMenu === 'stream' && (
-                <div
-                  className="card col"
-                  style={{
-                    position: 'absolute',
-                    top: '110%',
-                    left: 0,
-                    zIndex: 50,
-                    minWidth: 210,
-                    padding: 6,
-                    gap: 4,
-                    background: '#11131a',
-                    borderColor: 'var(--border)',
-                    boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
-                  }}
-                >
-                  {([
-                    { id: 'low-latency', label: 'Baixa Latência (3.0 Mbps)' },
-                    { id: 'balanced', label: 'Equilibrado (4.5 Mbps)' },
-                    { id: 'high', label: 'Alta Qualidade (7.0 Mbps)' },
-                  ] as const).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      className={`btn btn-sm ${streamQuality === opt.id ? 'btn-active' : ''}`}
-                      style={{ justifyContent: 'flex-start' }}
-                      onClick={() => {
-                        setStreamQuality(opt.id);
-                        session.p2pRoom?.setStreamQuality(opt.id);
-                        setStatusBanner(`Qualidade do stream alterada: ${opt.label}`);
-                        setOpenMenu(null);
-                      }}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-
-          <div style={{ position: 'relative' }} onMouseDown={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => setOpenMenu((m) => (m === 'shader' ? null : 'shader'))}
-            >
-              Shader: {activeShader.name} ▾
-            </button>
-            {openMenu === 'shader' && (
-              <div
-                className="card col"
-                style={{
-                  position: 'absolute',
-                  top: '110%',
-                  left: 0,
-                  zIndex: 50,
-                  minWidth: 210,
-                  padding: 6,
-                  gap: 4,
-                  background: '#11131a',
-                  borderColor: 'var(--border)',
-                  boxShadow: '0 10px 28px rgba(0,0,0,0.65)',
-                }}
-              >
-                {Object.values(BUILTIN_SHADERS).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className={`btn btn-sm ${shader === s.id ? 'btn-active' : ''}`}
-                    style={{ justifyContent: 'flex-start' }}
-                    onClick={() => {
-                      setShader(s.id as ShaderPreset);
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {s.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Quick Reset / Undo Selection (Save F5 / Restore F8) */}
-          {!isHostStreamViewer && (
-            <>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onMouseDown={(e) => e.stopPropagation()}
-                title="Reiniciar placa arcade (volta para tela inicial / seleção de personagem)"
-                onClick={() => {
-                  if (ggpoRestartRef.current) {
-                    ggpoRestartRef.current(true);
-                    setStatusBanner('Reiniciando placa em sincronia GGPO (Frame 0)...');
-                  } else if (ggpoCoreRef.current) {
-                    ggpoCoreRef.current.reset();
-                    session.p2pRoom?.sendRestartMatch(selfName);
-                    setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
-                  } else if (wasmCoreRef.current?.isRunning()) {
-                    wasmCoreRef.current.restart();
-                    session.p2pRoom?.sendRestartMatch(selfName);
-                    setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
-                  } else if (neoCoreRef.current) {
-                    neoCoreRef.current.reset();
-                    session.p2pRoom?.sendRestartMatch(selfName);
-                    setStatusBanner('Luta reiniciada!');
-                  }
-                }}
-              >
-                <RotateCcw size={13} /> Reiniciar
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onMouseDown={(e) => e.stopPropagation()}
-                title="Salvar ponto atual (F5) — útil na tela de seleção de personagem!"
-                onClick={async () => {
-                  try {
-                    if (ggpoCoreRef.current && !isWasmLockstep) {
-                      if (ggpoCoreRef.current.saveSlot(11)) {
-                        setStatusBanner('Ponto salvo em <1ms! Clique em "Desfazer (F8)" para voltar.');
-                      }
-                    } else if (wasmCoreRef.current?.isRunning()) {
-                      const state = await wasmCoreRef.current.saveState();
-                      trainingRef.current.setSavedState(state);
-                      setStatusBanner('Ponto salvo! Clique em "Voltar Ponto" (ou F8) para desfazer.');
-                    } else if (neoCoreRef.current) {
-                      trainingRef.current.setSavedState(neoCoreRef.current.serialize());
-                      setStatusBanner('Ponto salvo! Clique em "Voltar Ponto" (ou F8) para desfazer.');
-                    }
-                  } catch {
-                    setStatusBanner('Não foi possível salvar ponto neste momento.');
-                  }
-                }}
-              >
-                <Save size={13} /> Salvar (F5)
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onMouseDown={(e) => e.stopPropagation()}
-                title="Desfazer / voltar ao último ponto salvo (F8)"
-                onClick={async () => {
-                  if (ggpoCoreRef.current && !isWasmLockstep) {
-                    if (ggpoCoreRef.current.loadSlot(11)) {
-                      setStatusBanner('Desfeito! Voltou ao ponto salvo.');
-                    } else {
-                      setStatusBanner('Salve um ponto antes (F5) ou clique em "Reiniciar"!');
-                    }
-                    return;
-                  }
-                  const saved = trainingRef.current.getSavedState();
-                  if (!saved) {
-                    setStatusBanner('Salve um ponto antes (F5) ou clique em "Reiniciar" para voltar à seleção!');
-                    return;
-                  }
-                  try {
-                    if (wasmCoreRef.current?.isRunning()) {
-                      await wasmCoreRef.current.loadState(saved);
-                      setStatusBanner('Desfeito! Voltou ao ponto salvo.');
-                    } else if (neoCoreRef.current) {
-                      neoCoreRef.current.unserialize(saved);
-                      neoCoreRef.current.render();
-                      setStatusBanner('Desfeito! Voltou ao ponto salvo.');
-                    }
-                  } catch {
-                    setStatusBanner('Erro ao restaurar ponto salvo.');
-                  }
-                }}
-              >
-                <ArrowLeft size={13} /> Desfazer (F8)
-              </button>
-            </>
-          )}
+        <div className="bh-float-pill" style={{ position: 'relative' }} onMouseDown={(e) => e.stopPropagation()}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            style={{ height: 28 }}
+            onClick={() => void toggleFullscreen()}
+            title="Tela Cheia (ESC para sair)"
+          >
+            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+            {isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}
+          </button>
 
           <button
             type="button"
             className="btn btn-sm"
-            onMouseDown={(e) => e.stopPropagation()}
+            style={{ height: 28 }}
+            title={muted ? 'Ativar som' : 'Mutar som'}
             onClick={() => {
               const next = !muted;
               setMuted(next);
@@ -1915,42 +1671,270 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               if (videoRef.current) videoRef.current.muted = next;
             }}
           >
-            {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+            {muted ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
 
-          <button className={`btn btn-sm ${gameFocused ? 'btn-active' : ''}`} onClick={enterGameFocus}>
-            <Gamepad2 size={13} /> {gameFocused ? 'Focado (ESC p/ sair)' : 'Focar Jogo'}
-          </button>
-
-          <button className="btn btn-sm" onClick={() => void toggleFullscreen()} title="Tela Cheia (ESC para sair)">
-            {isFullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-            {isFullscreen ? 'Sair Tela Cheia' : 'Tela Cheia'}
-          </button>
-
-          <button className={`btn btn-sm ${showLogs ? 'btn-active' : ''}`} onClick={() => setShowLogs((v) => !v)}>
-            <Terminal size={13} /> Logs ({logs.length})
-          </button>
-
-          <button className="btn btn-sm" onClick={onOpenControls}>
-            Controles / SOCD
-          </button>
-
-          <button className={`btn btn-sm ${showTouch ? 'btn-active' : ''}`} onClick={() => setShowTouch((v) => !v)}>
-            <Smartphone size={14} /> Touch
-          </button>
-
-          {session.mode !== 'replay' && !usingWasm && (
-            <button className="btn btn-cyan btn-sm" onClick={() => void handleSaveReplay()}>
-              <Save size={14} /> Salvar Replay .fcn
+          {!isHostStreamViewer && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              style={{ height: 28 }}
+              title="Reiniciar placa arcade"
+              onClick={() => {
+                if (ggpoRestartRef.current) {
+                  ggpoRestartRef.current(true);
+                  setStatusBanner('Reiniciando placa em sincronia GGPO (Frame 0)...');
+                } else if (ggpoCoreRef.current) {
+                  ggpoCoreRef.current.reset();
+                  session.p2pRoom?.sendRestartMatch(selfName);
+                  setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
+                } else if (wasmCoreRef.current?.isRunning()) {
+                  wasmCoreRef.current.restart();
+                  session.p2pRoom?.sendRestartMatch(selfName);
+                  setStatusBanner('Jogo reiniciado — selecione os personagens novamente!');
+                } else if (neoCoreRef.current) {
+                  neoCoreRef.current.reset();
+                  session.p2pRoom?.sendRestartMatch(selfName);
+                  setStatusBanner('Luta reiniciada!');
+                }
+              }}
+            >
+              <RotateCcw size={13} /> Reiniciar
             </button>
           )}
 
           <button
-            className={`btn btn-sm ${replayUi.recordingClip ? 'btn-danger' : ''}`}
-            onClick={() => void handleToggleClip()}
+            type="button"
+            className={`btn btn-sm ${openMenu === 'tools' ? 'btn-active' : ''}`}
+            style={{ height: 28 }}
+            onClick={() => setOpenMenu((m) => (m === 'tools' ? null : 'tools'))}
           >
-            <Camera size={14} /> {replayUi.recordingClip ? 'Parar Clip' : 'Exportar Clip'}
+            ⋯ Ferramentas ▾
           </button>
+
+          {openMenu === 'tools' && (
+            <div
+              className="card col"
+              style={{
+                position: 'absolute',
+                top: '120%',
+                right: 0,
+                zIndex: 60,
+                minWidth: 240,
+                padding: 10,
+                gap: 6,
+                background: '#111520',
+                borderColor: '#262e42',
+                boxShadow: '0 14px 34px rgba(0,0,0,0.75)',
+              }}
+            >
+              {isWasmLockstep && (
+                <div className="col" style={{ gap: 4, paddingBottom: 6, borderBottom: '1px solid var(--border)' }}>
+                  <span className="muted mono" style={{ fontSize: 10.5 }}>DELAY DE INPUT</span>
+                  <div className="row" style={{ gap: 4, flexWrap: 'wrap' }}>
+                    {(['auto', '2', '3', '4', '5', '6'] as const).map((val) => {
+                      const active = (val === 'auto' && autoDelay) || (!autoDelay && String(inputDelay) === val);
+                      return (
+                        <button
+                          key={val}
+                          type="button"
+                          className={`btn btn-sm ${active ? 'btn-active' : ''}`}
+                          style={{ height: 26, padding: '0 8px', fontSize: 11 }}
+                          onClick={() => {
+                            if (val === 'auto') {
+                              autoDelayRef.current = true;
+                              setAutoDelay(true);
+                            } else {
+                              const n = Number(val);
+                              autoDelayRef.current = false;
+                              setAutoDelay(false);
+                              delayRef.current = n;
+                              setInputDelay(n);
+                            }
+                          }}
+                        >
+                          {val === 'auto' ? `Auto (${inputDelay}f)` : `${val}f`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {isHostStreamHost && session.p2pRoom && (
+                <div className="col" style={{ gap: 4, paddingBottom: 6, borderBottom: '1px solid var(--border)' }}>
+                  <span className="muted mono" style={{ fontSize: 10.5 }}>QUALIDADE STREAM P2P</span>
+                  {([
+                    { id: 'low-latency', label: 'Baixa Latência (3.0M)' },
+                    { id: 'balanced', label: 'Equilibrado (4.5M)' },
+                    { id: 'high', label: 'Alta (7.0M)' },
+                  ] as const).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      className={`btn btn-sm ${streamQuality === opt.id ? 'btn-active' : ''}`}
+                      style={{ justifyContent: 'flex-start' }}
+                      onClick={() => {
+                        setStreamQuality(opt.id);
+                        session.p2pRoom?.setStreamQuality(opt.id);
+                        setOpenMenu(null);
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="col" style={{ gap: 4, paddingBottom: 6, borderBottom: '1px solid var(--border)' }}>
+                <span className="muted mono" style={{ fontSize: 10.5 }}>SHADER CRT</span>
+                {Object.values(BUILTIN_SHADERS).map((s) => (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className={`btn btn-sm ${shader === s.id ? 'btn-active' : ''}`}
+                    style={{ justifyContent: 'flex-start', height: 28 }}
+                    onClick={() => {
+                      setShader(s.id as ShaderPreset);
+                      setOpenMenu(null);
+                    }}
+                  >
+                    {s.name}
+                  </button>
+                ))}
+              </div>
+
+              {!isHostStreamViewer && (
+                <div className="row" style={{ gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={async () => {
+                      try {
+                        if (ggpoCoreRef.current && !isWasmLockstep) {
+                          if (ggpoCoreRef.current.saveSlot(11)) {
+                            setStatusBanner('Ponto salvo em <1ms (F8 para restaurar)!');
+                          }
+                        } else if (wasmCoreRef.current?.isRunning()) {
+                          const state = await wasmCoreRef.current.saveState();
+                          trainingRef.current.setSavedState(state);
+                          setStatusBanner('Ponto salvo (F8 para restaurar)!');
+                        } else if (neoCoreRef.current) {
+                          trainingRef.current.setSavedState(neoCoreRef.current.serialize());
+                          setStatusBanner('Ponto salvo (F8 para restaurar)!');
+                        }
+                      } catch {
+                        setStatusBanner('Não foi possível salvar ponto neste momento.');
+                      }
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <Save size={12} /> Salvar (F5)
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={async () => {
+                      if (ggpoCoreRef.current && !isWasmLockstep) {
+                        if (ggpoCoreRef.current.loadSlot(11)) {
+                          setStatusBanner('Desfeito! Voltou ao ponto salvo.');
+                        } else {
+                          setStatusBanner('Salve um ponto antes (F5)!');
+                        }
+                        setOpenMenu(null);
+                        return;
+                      }
+                      const saved = trainingRef.current.getSavedState();
+                      if (!saved) {
+                        setStatusBanner('Salve um ponto antes (F5)!');
+                        setOpenMenu(null);
+                        return;
+                      }
+                      try {
+                        if (wasmCoreRef.current?.isRunning()) {
+                          await wasmCoreRef.current.loadState(saved);
+                          setStatusBanner('Desfeito! Voltou ao ponto salvo.');
+                        } else if (neoCoreRef.current) {
+                          neoCoreRef.current.unserialize(saved);
+                          neoCoreRef.current.render();
+                          setStatusBanner('Desfeito! Voltou ao ponto salvo.');
+                        }
+                      } catch {
+                        setStatusBanner('Erro ao restaurar ponto salvo.');
+                      }
+                      setOpenMenu(null);
+                    }}
+                  >
+                    <ArrowLeft size={12} /> Desfazer (F8)
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                className={`btn btn-sm ${showLogs ? 'btn-active' : ''}`}
+                style={{ justifyContent: 'flex-start' }}
+                onClick={() => {
+                  setShowLogs((v) => !v);
+                  setOpenMenu(null);
+                }}
+              >
+                <Terminal size={13} /> Console de Logs ({logs.length})
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ justifyContent: 'flex-start' }}
+                onClick={() => {
+                  setOpenMenu(null);
+                  onOpenControls();
+                }}
+              >
+                <Gamepad2 size={13} /> Controles / SOCD
+              </button>
+
+              <button
+                type="button"
+                className={`btn btn-sm ${showTouch ? 'btn-active' : ''}`}
+                style={{ justifyContent: 'flex-start' }}
+                onClick={() => {
+                  setShowTouch((v) => !v);
+                  setOpenMenu(null);
+                }}
+              >
+                <Smartphone size={13} /> Controles Touch
+              </button>
+
+              {session.mode !== 'replay' && !usingWasm && (
+                <button
+                  type="button"
+                  className="btn btn-cyan btn-sm"
+                  style={{ justifyContent: 'flex-start' }}
+                  onClick={() => {
+                    setOpenMenu(null);
+                    void handleSaveReplay();
+                  }}
+                >
+                  <Save size={13} /> Salvar Replay .fcn
+                </button>
+              )}
+
+              <button
+                type="button"
+                className={`btn btn-sm ${replayUi.recordingClip ? 'btn-danger' : ''}`}
+                style={{ justifyContent: 'flex-start' }}
+                onClick={() => {
+                  setOpenMenu(null);
+                  void handleToggleClip();
+                }}
+              >
+                <Camera size={13} /> {replayUi.recordingClip ? 'Parar Clip' : 'Exportar Clip'}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -2086,28 +2070,6 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
           </div>
         )}
 
-        {/* Game Focus hint badge (ESC to pause / release focus / exit fullscreen) */}
-        {gameFocused && !isPaused && (
-          <div
-            className="mono"
-            style={{
-              position: 'absolute',
-              bottom: 8,
-              left: '50%',
-              transform: 'translateX(-50%)',
-              background: 'rgba(9, 10, 14, 0.78)',
-              border: '1px solid rgba(225, 29, 72, 0.45)',
-              borderRadius: 6,
-              padding: '3px 10px',
-              fontSize: 10.5,
-              color: '#fda4af',
-              pointerEvents: 'none',
-            }}
-          >
-            FOCO ATIVO — Pressione ESC para pausar / liberar teclado / sair da tela cheia
-          </div>
-        )}
-
         {/* Network & Performance HUD */}
         <div className="net-hud mono">
           <span style={{ color: '#22c55e' }}>{netStats.fps} FPS</span>
@@ -2150,21 +2112,34 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
         )}
       </div>
 
-      {/* Compact Controls Cheat-Sheet for WASM Arcade */}
+      {/* Compact Controls Cheat-Sheet with human-readable keycaps (zero overlap over game canvas) */}
       {usingWasm && (
-        <div className="card between mono" style={{ padding: '8px 14px', fontSize: 11.5 }}>
+        <div className="bh-keybar">
           <span>
-            Mover: <strong style={{ color: '#f1f5f9' }}>{inputProfile.keyboard.UP}/{inputProfile.keyboard.LEFT}/{inputProfile.keyboard.DOWN}/{inputProfile.keyboard.RIGHT}</strong>
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.UP)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.LEFT)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.DOWN)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.RIGHT)}</span> Mover
           </span>
           <span>
-            Socos: <strong style={{ color: '#e11d48' }}>{inputProfile.keyboard.LP}/{inputProfile.keyboard.MP}/{inputProfile.keyboard.HP}</strong> • Chutes:{' '}
-            <strong style={{ color: '#38bdf8' }}>{inputProfile.keyboard.LK}/{inputProfile.keyboard.MK}/{inputProfile.keyboard.HK}</strong>
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.LP)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.MP)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.HP)}</span> Socos
           </span>
           <span>
-            Ficha (Coin): <strong style={{ color: '#f59e0b' }}>{inputProfile.keyboard.COIN}</strong> • Start:{' '}
-            <strong style={{ color: '#4ade80' }}>{inputProfile.keyboard.START}</strong>
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.LK)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.MK)}</span>{' '}
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.HK)}</span> Chutes
           </span>
-          <span className="muted">Controle USB/Bluetooth: Plug &amp; Play</span>
+          <span>
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.COIN)}</span> Ficha
+          </span>
+          <span>
+            <span className="bh-kbd">{formatKey(inputProfile.keyboard.START)}</span> Start
+          </span>
+          <span>
+            <span className="bh-kbd">ESC</span> Pausar
+          </span>
         </div>
       )}
 

@@ -378,16 +378,12 @@ export const RoomView: React.FC<RoomViewProps> = ({
           Voltar ao Lobby
         </button>
 
-        <div className="room-stage-brand">
-          <img
-            src="/logo.svg"
-            alt="Fightcade Neo"
-            width={24}
-            height={24}
-            style={{ display: 'block' }}
-          />
-          <span>
-            FIGHTCADE <span style={{ color: '#e11d48' }}>NEO</span>
+        <div className="room-stage-brand" style={{ gap: 8 }}>
+          <span style={{ fontSize: 13.5, fontWeight: 800, color: '#f8fafc', letterSpacing: '0.02em' }}>
+            {game.title}
+          </span>
+          <span className="pill mono" style={{ fontSize: 10.5, padding: '2px 8px' }}>
+            {game.system}
           </span>
         </div>
 

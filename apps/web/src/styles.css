@@ -1258,3 +1258,383 @@ html, body, #root {
     padding-top: 8px;
   }
 }
+
+
+/* ============================================================================
+ * GLOBAL DARK SCROLLBARS (eliminates bright Windows scrollbar in dark UI)
+ * ============================================================================ */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.38);
+}
+
+/* ============================================================================
+ * V1 BATTLE HUB — UNIFIED TOPBAR, FULL-BLEED HERO, HORIZONTAL STRIP & CINEMA ARENA
+ * ============================================================================ */
+.app-shell-bh {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: #090b10;
+}
+
+.bh-topbar {
+  height: 56px;
+  padding: 0 24px;
+  background: #0b0e15;
+  border-bottom: 1px solid #1d2230;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-shrink: 0;
+  z-index: 30;
+}
+
+.bh-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.bh-nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bh-nav-btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  white-space: nowrap;
+}
+
+.bh-nav-btn:hover {
+  color: #f3f4f6;
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.bh-nav-btn.active {
+  background: #171c28;
+  color: #ffffff;
+  border-color: #2b3347;
+}
+
+.bh-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bh-ping-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #4ade80;
+  font-variant-numeric: tabular-nums;
+}
+
+.bh-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.bh-body-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Battle Hub Home Hero */
+.bh-hero {
+  position: relative;
+  min-height: 290px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-bottom: 1px solid #1d2230;
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 28px 36px;
+  gap: 24px;
+  background: #0d1018;
+}
+
+.bh-hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  opacity: 0.34;
+  object-position: center 28%;
+  pointer-events: none;
+}
+
+.bh-hero-grad {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(90deg, #090b10 18%, rgba(9, 11, 16, 0.72) 55%, rgba(9, 11, 16, 0.25) 100%),
+    linear-gradient(0deg, #090b10 0%, transparent 60%);
+  pointer-events: none;
+}
+
+.bh-hero-content {
+  position: relative;
+  z-index: 2;
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.bh-kicker {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #fda4af;
+  text-transform: uppercase;
+}
+
+.bh-hero-title {
+  margin: 0;
+  font-size: clamp(26px, 3vw, 38px);
+  line-height: 1.08;
+  font-weight: 900;
+  letter-spacing: -0.03em;
+  color: #ffffff;
+}
+
+.bh-hero-desc {
+  margin: 0;
+  color: #cbd5e1;
+  font-size: 14px;
+  max-width: 520px;
+  line-height: 1.45;
+}
+
+.bh-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.bh-hero-meta {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  gap: 22px;
+  background: rgba(11, 14, 21, 0.88);
+  border: 1px solid #262e42;
+  border-radius: 12px;
+  padding: 14px 20px;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.bh-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bh-stat strong {
+  font-size: 20px;
+  font-weight: 800;
+  color: #ffffff;
+}
+
+.bh-stat span {
+  font-size: 10.5px;
+  color: #94a3b8;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+/* Horizontal Game Strip */
+.bh-game-strip {
+  display: flex;
+  gap: 10px;
+  padding: 14px 36px;
+  background: #0c0f16;
+  border-bottom: 1px solid #1d2230;
+  overflow-x: auto;
+  flex-shrink: 0;
+}
+
+.bh-game-chip {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px 7px 8px;
+  border-radius: 10px;
+  background: #131722;
+  border: 1px solid #22293a;
+  color: #f1f5f9;
+  cursor: pointer;
+  flex-shrink: 0;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.bh-game-chip:hover {
+  border-color: #36415c;
+  background: #171d2c;
+}
+
+.bh-game-chip.active {
+  border-color: #e11d48;
+  background: #1d1520;
+}
+
+.bh-game-chip img {
+  width: 32px;
+  height: 32px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+
+/* Lower Deck (Open Rooms + Online/Friends Panel) */
+.bh-lower {
+  flex: 1;
+  padding: 22px 36px 28px;
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.bh-sec-title {
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #94a3b8;
+  text-transform: uppercase;
+  margin-bottom: 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* V1 Cinema Arena */
+.bh-arena-cinema {
+  flex: 1;
+  min-height: 0;
+  background: #050608;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 64px 24px 16px;
+  gap: 12px;
+}
+
+.bh-arena-float {
+  position: absolute;
+  top: 12px;
+  left: 20px;
+  right: 20px;
+  z-index: 25;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  pointer-events: none;
+}
+
+.bh-float-pill {
+  pointer-events: auto;
+  background: rgba(15, 18, 26, 0.92);
+  border: 1px solid #283044;
+  border-radius: 999px;
+  padding: 5px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.bh-keybar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+  padding: 7px 16px;
+  background: rgba(15, 18, 26, 0.92);
+  border: 1px solid #232a3b;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: #94a3b8;
+}
+
+.bh-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #1a2030;
+  border: 1px solid #2e374d;
+  color: #f1f5f9;
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+@media (max-width: 1024px) {
+  .bh-lower {
+    grid-template-columns: 1fr;
+    padding: 18px;
+  }
+  .bh-hero {
+    flex-direction: column;
+    align-items: flex-start;
+    padding: 20px;
+  }
+  .bh-game-strip {
+    padding: 12px 18px;
+  }
+}

@@ -36,6 +36,9 @@ export interface SavedFriend {
 
 interface HomeViewProps {
   selfId: string;
+  selectedGame?: GameCatalogEntry;
+  selfRating?: { rating: number; tier: string };
+  livePingMs?: number | null;
   openRooms: PublicRoomListing[];
   onlinePlayers: GlobalOnlinePlayer[];
   friends: SavedFriend[];
@@ -44,8 +47,11 @@ interface HomeViewProps {
   cabinetAssets: Record<string, string>;
   readyGames: GameCatalogEntry[];
   onJoinRoom: (code: string, gameId: string, role: 'p2' | 'spectator') => void;
+  onSelectGame?: (gameId: string) => void;
   onSelectGameLobby: (gameId: string) => void;
   onQuickCreateRoom: (gameId: string) => void;
+  onStartQuickMatch?: (gameId: string) => void;
+  onStartSolo?: (gameId: string) => void;
   onChallengePlayer: (target: GlobalOnlinePlayer, gameId: string, format: MatchFormat) => void;
   onSendFriendRequest: (target: GlobalOnlinePlayer) => void;
   onRespondFriendRequest: (req: FriendRequestItem, accept: boolean) => void;
@@ -132,6 +138,9 @@ const RoomAnimatedThumbnail: React.FC<{ room: PublicRoomListing }> = ({ room }) 
 
 export const HomeView: React.FC<HomeViewProps> = ({
   selfId,
+  selectedGame,
+  selfRating,
+  livePingMs,
   openRooms,
   onlinePlayers,
   friends,
@@ -140,8 +149,11 @@ export const HomeView: React.FC<HomeViewProps> = ({
   cabinetAssets,
   readyGames,
   onJoinRoom,
+  onSelectGame,
   onSelectGameLobby,
   onQuickCreateRoom,
+  onStartQuickMatch,
+  onStartSolo,
   onChallengePlayer,
   onSendFriendRequest,
   onRespondFriendRequest,
@@ -224,155 +236,180 @@ export const HomeView: React.FC<HomeViewProps> = ({
     setChallengeGameId(preferred);
   };
 
+  const readyIds = useMemo(() => new Set(readyGames.map((g) => g.id)), [readyGames]);
+  const heroGame = selectedGame ?? readyGames[0] ?? GAME_CATALOG.find((g) => g.id === 'sfiii3n') ?? GAME_CATALOG[0];
+  const heroReady = heroGame ? readyIds.has(heroGame.id) || Boolean(heroGame.builtIn) : false;
+  const heroOgImg = `/assets/og/${heroGame?.id === 'snes-sf2t' ? 'ssf2t' : heroGame?.id ?? 'sfiii3n'}.png`;
+
   return (
-    <div className="col" style={{ gap: 16 }}>
-      {/* Home Header Card */}
-      <div className="card col" style={{ gap: 12, padding: '18px 20px' }}>
-        <div className="between" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <div className="col" style={{ gap: 5 }}>
-            <div className="row" style={{ gap: 8 }}>
-              <Radio size={17} color="#e11d48" />
-              <h2 style={{ margin: 0, fontSize: 19, fontWeight: 800, color: '#ffffff' }}>
-                Salas Abertas — Fightcade Neo
-              </h2>
-            </div>
-            <span className="muted" style={{ fontSize: 12.5 }}>
-              Veja em tempo real todas as salas abertas, jogos em andamento e jogadores online para desafiar.
+    <div className="col" style={{ gap: 0 }}>
+      {/* V1 BATTLE HUB — FULL-BLEED CINEMATIC HERO */}
+      {heroGame && (
+        <div className="bh-hero">
+          <img
+            className="bh-hero-bg"
+            src={heroOgImg}
+            alt={heroGame.title}
+            onError={(e) => {
+              (e.currentTarget as HTMLImageElement).src = '/assets/og/sfiii3n.png';
+            }}
+          />
+          <div className="bh-hero-grad" />
+          <div className="bh-hero-content">
+            <span className="bh-kicker">
+              {heroGame.system} · GGPO ROLLBACK DETERMINÍSTICO
             </span>
+            <h1 className="bh-hero-title">{heroGame.title}</h1>
+            <p className="bh-hero-desc">
+              {heroReady
+                ? 'ROM verificada no Vault local. Crie uma sala privada em 1 clique ou entre direto em uma luta aberta a 60 FPS.'
+                : 'Importe a ROM no Vault para jogar ou entre em qualquer sala aberta para assistir ou baixar temporariamente na RAM via P2P.'}
+            </p>
+            <div className="bh-hero-actions">
+              {heroReady ? (
+                <>
+                  <button className="btn btn-primary" onClick={() => onQuickCreateRoom(heroGame.id)}>
+                    <Play size={14} /> Criar Sala com Link
+                  </button>
+                  {onStartQuickMatch && (
+                    <button className="btn" onClick={() => onStartQuickMatch(heroGame.id)}>
+                      <Swords size={14} /> Quick Match
+                    </button>
+                  )}
+                  {onStartSolo && (
+                    <button className="btn" onClick={() => onStartSolo(heroGame.id)}>
+                      <Gamepad2 size={14} /> Treino / Solo
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button className="btn btn-primary" onClick={onOpenVault}>
+                    <Gamepad2 size={14} /> Importar ROM no Vault
+                  </button>
+                  <button className="btn" onClick={() => onSelectGameLobby(heroGame.id)}>
+                    Abrir Lobby do Jogo
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
-            {readyGames.length > 0 ? (
-              <button
-                className="btn btn-primary btn-sm"
-                onClick={() => onQuickCreateRoom(readyGames[0].id)}
-              >
-                <Play size={12} /> Criar Sala ({readyGames[0].shortTitle})
-              </button>
-            ) : (
-              <button className="btn btn-primary btn-sm" onClick={onOpenVault}>
-                <Gamepad2 size={12} /> Adicionar ROM p/ Criar Sala
-              </button>
-            )}
+          <div className="bh-hero-meta mono">
+            <div className="bh-stat">
+              <strong>{selfRating?.rating ?? 1500}</strong>
+              <span>Seu ELO ({selfRating?.tier ?? 'C'})</span>
+            </div>
+            <div className="bh-stat">
+              <strong style={{ color: '#4ade80' }}>{openRooms.length}</strong>
+              <span>Salas Ativas</span>
+            </div>
+            <div className="bh-stat">
+              <strong>{livePingMs ? `${livePingMs}ms` : 'P2P'}</strong>
+              <span>Latência</span>
+            </div>
           </div>
         </div>
+      )}
 
-        {/* Search + Join by Code Strip */}
-        <div className="between" style={{ gap: 10, flexWrap: 'wrap' }}>
-          <div style={{ position: 'relative', flex: 1, minWidth: 220 }}>
-            <Search size={13} color="#64748b" style={{ position: 'absolute', left: 11, top: 9 }} />
-            <input
-              className="input"
-              style={{ width: '100%', paddingLeft: 32 }}
-              placeholder="Filtrar por jogo, jogador ou código da sala..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-
-          <div className="row" style={{ gap: 6 }}>
-            <input
-              className="input mono"
-              style={{ width: 135 }}
-              placeholder="CÓDIGO DA SALA"
-              value={roomCodeInput}
-              onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
-            />
+      {/* HORIZONTAL GAME STRIP (replaces bulky left sidebar on Home) */}
+      <div className="bh-game-strip">
+        {GAME_CATALOG.filter((g) => !g.builtIn).map((g) => {
+          const isReady = readyIds.has(g.id);
+          const isActive = heroGame?.id === g.id;
+          return (
             <button
-              className="btn btn-primary btn-sm"
-              disabled={!roomCodeInput.trim()}
-              onClick={() => onJoinRoom(roomCodeInput.trim(), 'sfiii3n', 'p2')}
+              key={g.id}
+              type="button"
+              className={`bh-game-chip ${isActive ? 'active' : ''}`}
+              onClick={() => {
+                onSelectGame?.(g.id);
+                setFilterGameId(filterGameId === g.id ? 'all' : 'all');
+              }}
+              onDoubleClick={() => onSelectGameLobby(g.id)}
+              title={`${g.title} — clique para selecionar, duplo clique para abrir Lobby`}
             >
-              <Link2 size={12} /> Entrar
+              <img
+                src={cabinetAssets[g.id] ?? '/assets/cabinets/sfiii3n.png'}
+                alt={g.shortTitle}
+              />
+              <div>
+                <div style={{ fontSize: 12.5, fontWeight: 700, whiteSpace: 'nowrap' }}>
+                  {g.title.replace('Street Fighter III: ', 'SFIII: ')}
+                </div>
+                <div style={{ fontSize: 11, color: isReady ? '#4ade80' : '#94a3b8' }}>
+                  {isReady ? '● Pronto' : g.system}
+                </div>
+              </div>
             </button>
-            <button
-              className="btn btn-sm"
-              disabled={!roomCodeInput.trim()}
-              onClick={() => onJoinRoom(roomCodeInput.trim(), 'sfiii3n', 'spectator')}
-            >
-              <Eye size={12} /> Assistir
-            </button>
-          </div>
-        </div>
+          );
+        })}
       </div>
 
-      {/* Main 2-Column Home Grid: Open Rooms (Left) + Online / Amigos Social Panel (Right) */}
-      <div className="v5-lobby-grid">
-        {/* LEFT COLUMN: Games in Progress + Open Rooms */}
-        <div className="col" style={{ gap: 16 }}>
-          {/* Games Currently Being Played in Open Rooms */}
-          <div className="card col" style={{ gap: 10, padding: '14px 16px' }}>
-            <div className="between">
-              <span className="card-title-sm">JOGOS EM ANDAMENTO NAS SALAS ({activeGames.length})</span>
-              {filterGameId !== 'all' && (
-                <button className="btn btn-sm" onClick={() => setFilterGameId('all')}>
-                  Mostrar todos os jogos
+      {/* LOWER DECK: Open Rooms (Left) + Current Online / Amigos Panel (Right) */}
+      <div className="bh-lower">
+        {/* LEFT COLUMN: Open Rooms + Code Join Bar */}
+        <div className="col" style={{ gap: 12 }}>
+          <div className="bh-sec-title">
+            <div className="row" style={{ gap: 10 }}>
+              <span>SALAS ABERTAS AGORA ({filteredRooms.length})</span>
+              {activeGames.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ height: 26, fontSize: 11 }}
+                  onClick={() => setFilterGameId(filterGameId === 'all' && heroGame ? heroGame.id : 'all')}
+                >
+                  {filterGameId === 'all' ? 'Filtrar jogo atual' : 'Mostrar todos'}
                 </button>
               )}
             </div>
 
-            {activeGames.length === 0 ? (
-              <div
-                style={{
-                  padding: '16px',
-                  borderRadius: 8,
-                  background: 'var(--bg-0)',
-                  border: '1px dashed var(--border)',
-                  textAlign: 'center',
-                }}
+            <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+              <div style={{ position: 'relative' }}>
+                <Search size={12} color="#64748b" style={{ position: 'absolute', left: 9, top: 8 }} />
+                <input
+                  className="input"
+                  style={{ width: 170, height: 30, paddingLeft: 27, fontSize: 12 }}
+                  placeholder="Filtrar salas..."
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <input
+                className="input mono"
+                style={{ width: 124, height: 30, fontSize: 11.5 }}
+                placeholder="CÓDIGO DA SALA"
+                value={roomCodeInput}
+                onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
+              />
+              <button
+                className="btn btn-primary btn-sm"
+                style={{ height: 30 }}
+                disabled={!roomCodeInput.trim()}
+                onClick={() => onJoinRoom(roomCodeInput.trim(), heroGame?.id ?? 'sfiii3n', 'p2')}
               >
-                <span className="muted" style={{ fontSize: 12.5 }}>
-                  Nenhum jogo com sala aberta no momento. Selecione um jogo na barra lateral ou crie uma sala!
-                </span>
-              </div>
-            ) : (
-              <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-                {activeGames.map((g) => (
-                  <button
-                    key={g.gameId}
-                    className={`card row ${filterGameId === g.gameId ? 'btn-active' : ''}`}
-                    onClick={() => setFilterGameId(filterGameId === g.gameId ? 'all' : g.gameId)}
-                    style={{
-                      padding: '10px 14px',
-                      gap: 10,
-                      cursor: 'pointer',
-                      background: filterGameId === g.gameId ? 'rgba(225, 29, 72, 0.14)' : 'var(--bg-0)',
-                      borderColor: filterGameId === g.gameId ? 'var(--crimson)' : 'var(--border)',
-                    }}
-                  >
-                    <img
-                      src={cabinetAssets[g.gameId] ?? '/assets/cabinets/sfiii3n.png'}
-                      alt={g.title}
-                      style={{ width: 32, height: 32, objectFit: 'contain' }}
-                    />
-                    <div className="col" style={{ gap: 2, textAlign: 'left' }}>
-                      <strong style={{ fontSize: 13, color: '#f8fafc' }}>{g.title}</strong>
-                      <span className="muted mono" style={{ fontSize: 11 }}>
-                        {g.rooms} {g.rooms === 1 ? 'sala' : 'salas'} • {g.inMatch} ao vivo • {g.players} online
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
+                <Link2 size={12} /> Entrar
+              </button>
+              <button
+                className="btn btn-sm"
+                style={{ height: 30 }}
+                disabled={!roomCodeInput.trim()}
+                onClick={() => onJoinRoom(roomCodeInput.trim(), heroGame?.id ?? 'sfiii3n', 'spectator')}
+              >
+                <Eye size={12} /> Assistir
+              </button>
+            </div>
           </div>
 
-          {/* Open Rooms Grid */}
-          <div className="card col" style={{ gap: 12, padding: '14px 16px' }}>
-            <div className="between">
-              <span className="card-title-sm">SALAS ABERTAS AGORA ({filteredRooms.length})</span>
-              <span className="muted" style={{ fontSize: 11.5 }}>
-                Host-Stream &amp; Netplay P2P — entre como P2 ou Espectador mesmo sem a ROM
-              </span>
-            </div>
-
+          <div className="col" style={{ gap: 12 }}>
             {filteredRooms.length === 0 ? (
               <div
                 className="col"
                 style={{
                   padding: '34px 20px',
                   borderRadius: 10,
-                  background: 'var(--bg-0)',
+                  background: '#111520',
                   border: '1px dashed var(--border)',
                   alignItems: 'center',
                   justifyContent: 'center',

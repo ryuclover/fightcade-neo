@@ -13,6 +13,23 @@ interface ControlsModalProps {
   gameId: string;
   onClose: () => void;
   onSave: (profile: InputProfile) => void;
+  onClearCache?: () => void;
+}
+
+function formatKeyLabel(code: string): string {
+  if (code.startsWith('Key')) return code.slice(3);
+  if (code.startsWith('Digit')) return code.slice(5);
+  const map: Record<string, string> = {
+    ShiftRight: 'Right Shift',
+    ShiftLeft: 'Left Shift',
+    Semicolon: ';',
+    ArrowUp: '↑',
+    ArrowDown: '↓',
+    ArrowLeft: '←',
+    ArrowRight: '→',
+    Space: 'Space',
+  };
+  return map[code] ?? code;
 }
 
 const BUTTON_ORDER: { key: InputButtonName; label: string }[] = [
@@ -30,7 +47,7 @@ const BUTTON_ORDER: { key: InputButtonName; label: string }[] = [
   { key: 'COIN', label: 'Coin / Select' },
 ];
 
-export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, onSave }) => {
+export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, onSave, onClearCache }) => {
   const [profile, setProfile] = useState<InputProfile>(() => loadInputProfile(gameId));
   const [listeningBtn, setListeningBtn] = useState<InputButtonName | null>(null);
   const [gamepads, setGamepads] = useState<{ index: number; id: string; buttons: number }[]>([]);
@@ -141,7 +158,7 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, o
                 onClick={() => setListeningBtn(key)}
               >
                 <Keyboard size={12} />
-                {listeningBtn === key ? 'Pressione tecla...' : profile.keyboard[key]}
+                {listeningBtn === key ? 'Pressione tecla...' : formatKeyLabel(profile.keyboard[key])}
               </button>
             </div>
           ))}
@@ -153,19 +170,30 @@ export const ControlsModal: React.FC<ControlsModalProps> = ({ gameId, onClose, o
             {profile.macros.map((m) => (
               <div key={m.id} className="between" style={{ fontSize: 12 }}>
                 <span>{m.label}</span>
-                <span className="pill mono">{m.keyCode}</span>
+                <span className="pill mono">{formatKeyLabel(m.keyCode)}</span>
               </div>
             ))}
           </div>
         </div>
 
         <div className="between">
-          <button
-            className="btn"
-            onClick={() => setProfile(structuredClone(DEFAULT_INPUT_PROFILE))}
-          >
-            <RotateCcw size={14} /> Restaurar Padrão
-          </button>
+          <div className="row" style={{ gap: 8 }}>
+            <button
+              className="btn"
+              onClick={() => setProfile(structuredClone(DEFAULT_INPUT_PROFILE))}
+            >
+              <RotateCcw size={14} /> Restaurar Padrão
+            </button>
+            {onClearCache && (
+              <button
+                className="btn"
+                onClick={onClearCache}
+                title="Limpar cache e Service Worker do navegador (mantém suas ROMs no ROM Vault)"
+              >
+                Limpar Cache
+              </button>
+            )}
+          </div>
           <div className="row">
             <button className="btn" onClick={onClose}>Cancelar</button>
             <button className="btn btn-primary" onClick={handleSave}>Salvar Controles</button>

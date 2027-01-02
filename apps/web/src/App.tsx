@@ -60,6 +60,7 @@ import { ControlsModal } from './components/ControlsModal.js';
 import { AuthModal } from './components/AuthModal.js';
 
 const ArenaView = lazy(() => import('./components/ArenaView.js').then((m) => ({ default: m.ArenaView })));
+const HomeViewClassic = lazy(() => import('./components/HomeViewClassic.js').then((m) => ({ default: m.HomeViewClassic })));
 const RomVaultView = lazy(() => import('./components/RomVaultView.js').then((m) => ({ default: m.RomVaultView })));
 const ReplaysView = lazy(() => import('./components/ReplaysView.js').then((m) => ({ default: m.ReplaysView })));
 const CompetitiveView = lazy(() => import('./components/CompetitiveView.js').then((m) => ({ default: m.CompetitiveView })));
@@ -720,177 +721,291 @@ export const App: React.FC = () => {
       ? Math.round(remotePeers.reduce((acc, p) => acc + p.pingMs, 0) / remotePeers.length)
       : null;
 
-  return (
-    <div className="app-shell">
-      {/* 1. TOP MARQUEE HEADER */}
-      <header className="marquee-bar">
-        <button
-          type="button"
-          className="brand-lockup"
-          onClick={() => setTab('home')}
-          title="Voltar para a Tela Inicial (Salas Abertas)"
-          style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
-        >
-          <BrandJoystickIcon />
-          <div className="brand-title">FIGHTCADE NEO</div>
-        </button>
+  const isClassicUi =
+    window.location.pathname === '/classic' ||
+    new URLSearchParams(window.location.search).get('ui') === 'classic';
+  const showSidebarInBh = tab === 'lobby' || tab === 'vault' || tab === 'competitive' || tab === 'replays';
 
-        <div className="telemetry-strip">
-          <span className="stat-pill">
-            <span className="dot-live" />
-            P2P ONLINE
-          </span>
-          <span className="stat-pill mono">
-            {avgPing !== null ? `${avgPing}ms PING` : 'P2P READY'}
-          </span>
-          <span className="stat-pill mono">
-            {lobbyPlayers.length} {lobbyPlayers.length === 1 ? 'PLAYER' : 'PLAYERS'}
-          </span>
+  const sidebarContent = (
+    <aside className="sidebar">
+      <div className="sidebar-header">
+        <span className="sidebar-title">GAMES & CHANNELS</span>
+        <button className="add-btn" onClick={() => setTab('vault')}>+ ADD</button>
+      </div>
 
+      {GAME_CATALOG.filter((g) => !g.builtIn).map((g) => {
+        const ready = isGameRomReady(g);
+        return (
           <button
-            type="button"
-            className="stat-pill"
-            onClick={() => setShowFriendsDrawer((v) => !v)}
-            title="Lista de Amigos"
-            style={{
-              cursor: 'pointer',
-              position: 'relative',
-              borderColor: showFriendsDrawer ? 'var(--crimson)' : undefined,
-              background: showFriendsDrawer ? 'rgba(225, 29, 72, 0.14)' : undefined,
+            key={g.id}
+            className={`channel-item ${selectedGameId === g.id ? 'active' : ''}`}
+            onClick={() => {
+              setSelectedGameId(g.id);
+              setQuickMatchActive(false);
+              setRankedMatchActive(false);
+              setTab('lobby');
             }}
           >
-            <Users size={14} color={friendRequests.length > 0 ? '#fb7185' : '#94a3b8'} />
-            <span>AMIGOS</span>
-            {friendRequests.length > 0 && (
-              <span
-                className="mono"
+            <div className="cab-thumb" style={{ padding: 2, background: 'transparent', border: 'none' }}>
+              <img
+                src={CABINET_ASSETS[g.id] ?? '/assets/cabinets/sfiii3n.png'}
+                alt={g.shortTitle}
+                style={{ width: 34, height: 34, objectFit: 'contain', display: 'block' }}
+              />
+            </div>
+            <div className="channel-meta">
+              <span className="channel-name">{g.title.replace('Street Fighter III: ', 'SFIII: ')}</span>
+              {ready ? (
+                <span className="channel-badge">Pronto p/ jogar</span>
+              ) : (
+                <span className="channel-badge watch-only">
+                  <Eye size={10} /> Assistir
+                </span>
+              )}
+            </div>
+          </button>
+        );
+      })}
+    </aside>
+  );
+
+  return (
+    <div className={isClassicUi ? 'app-shell' : 'app-shell-bh'}>
+      {isClassicUi ? (
+        <>
+          {/* CLASSIC ROUTE (/classic or ?ui=classic): 2-row header + fixed sidebar */}
+          <header className="marquee-bar">
+            <button
+              type="button"
+              className="brand-lockup"
+              onClick={() => setTab('home')}
+              title="Voltar para a Tela Inicial (Salas Abertas)"
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
+            >
+              <BrandJoystickIcon />
+              <div className="brand-title">FIGHTCADE NEO</div>
+            </button>
+
+            <div className="telemetry-strip">
+              <span className="stat-pill">
+                <span className="dot-live" />
+                P2P ONLINE
+              </span>
+              <span className="stat-pill mono">
+                {avgPing !== null ? `${avgPing}ms PING` : 'P2P READY'}
+              </span>
+              <span className="stat-pill mono">
+                {lobbyPlayers.length} {lobbyPlayers.length === 1 ? 'PLAYER' : 'PLAYERS'}
+              </span>
+
+              <button
+                type="button"
+                className="stat-pill"
+                onClick={() => setShowFriendsDrawer((v) => !v)}
+                title="Lista de Amigos"
                 style={{
-                  background: '#e11d48',
-                  color: '#fff',
-                  borderRadius: 99,
-                  padding: '0 5px',
-                  fontSize: 10,
-                  fontWeight: 800,
+                  cursor: 'pointer',
+                  position: 'relative',
+                  borderColor: showFriendsDrawer ? 'var(--crimson)' : undefined,
+                  background: showFriendsDrawer ? 'rgba(225, 29, 72, 0.14)' : undefined,
                 }}
               >
-                +{friendRequests.length}
-              </span>
-            )}
-          </button>
+                <Users size={14} color={friendRequests.length > 0 ? '#fb7185' : '#94a3b8'} />
+                <span>AMIGOS</span>
+                {friendRequests.length > 0 && (
+                  <span
+                    className="mono"
+                    style={{
+                      background: '#e11d48',
+                      color: '#fff',
+                      borderRadius: 99,
+                      padding: '0 5px',
+                      fontSize: 10,
+                      fontWeight: 800,
+                    }}
+                  >
+                    +{friendRequests.length}
+                  </span>
+                )}
+              </button>
 
+              <button
+                type="button"
+                className="profile-chip"
+                onClick={() => setShowProfile(true)}
+                title={profile.isGuest ? 'Criar Conta ou Entrar' : 'Gerenciar Conta e Perfil Social'}
+                style={{ cursor: 'pointer', textAlign: 'left' }}
+              >
+                <div className="profile-avatar" style={{ padding: 0, overflow: 'visible' }}>
+                  <img
+                    src={profile.avatarSrc}
+                    alt={profile.nickname}
+                    style={{ width: 30, height: 30, borderRadius: 6, objectFit: 'cover', display: 'block' }}
+                  />
+                </div>
+                <div className="col" style={{ gap: 1 }}>
+                  <span style={{ color: '#fff', fontWeight: 800, fontSize: 12, letterSpacing: '0.02em' }}>
+                    {profile.nickname}
+                  </span>
+                  <span className="muted mono" style={{ fontSize: 9.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                    <Crown size={9} color={profile.isGuest ? '#f59e0b' : '#4ade80'} />{' '}
+                    {profile.isGuest ? 'CRIAR CONTA' : `@${profile.username}`}
+                  </span>
+                </div>
+              </button>
+            </div>
+          </header>
+
+          <nav className="subnav-bar">
+            <div className="subnav-tabs">
+              <button className={`subnav-tab ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
+                PLAY
+              </button>
+              <button className={`subnav-tab ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>
+                ROM VAULT
+              </button>
+              <button className={`subnav-tab ${tab === 'competitive' ? 'active' : ''}`} onClick={() => setTab('competitive')}>
+                TOURNAMENTS
+              </button>
+              <button className={`subnav-tab ${tab === 'replays' ? 'active' : ''}`} onClick={() => setTab('replays')}>
+                REPLAYS
+              </button>
+              <button className="subnav-tab" onClick={() => setShowControls(true)}>
+                SETTINGS
+              </button>
+              {room && (
+                <button className={`subnav-tab ${tab === 'room' ? 'active' : ''}`} onClick={() => setTab('room')}>
+                  ROOM {room.code}
+                </button>
+              )}
+            </div>
+
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                className="btn btn-sm"
+                onClick={() => void handleClearCache()}
+                title="Limpar cache e Service Worker do navegador (mantém suas ROMs no ROM Vault)"
+              >
+                <RefreshCw size={12} /> Limpar Cache
+              </button>
+              <button className="icon-btn" onClick={() => setTab('vault')} title="Buscar ROMs">
+                <Search size={16} />
+              </button>
+              <button className="icon-btn" title="Notificações">
+                <Bell size={16} color={incomingChallenge ? '#e11d48' : undefined} />
+              </button>
+            </div>
+          </nav>
+
+          {sidebarContent}
+        </>
+      ) : (
+        /* V1 BATTLE HUB — UNIFIED 56px SINGLE TOPBAR */
+        <header className="bh-topbar">
           <button
             type="button"
-            className="profile-chip"
-            onClick={() => setShowProfile(true)}
-            title={profile.isGuest ? 'Criar Conta ou Entrar' : 'Gerenciar Conta e Perfil Social'}
-            style={{ cursor: 'pointer', textAlign: 'left' }}
+            className="bh-brand"
+            onClick={() => setTab('home')}
+            title="Voltar para a Tela Inicial"
           >
-            <div className="profile-avatar" style={{ padding: 0, overflow: 'visible' }}>
+            <BrandJoystickIcon />
+            <span>FIGHTCADE NEO</span>
+          </button>
+
+          <nav className="bh-nav">
+            <button className={`bh-nav-btn ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
+              PLAY
+            </button>
+            <button className={`bh-nav-btn ${tab === 'lobby' ? 'active' : ''}`} onClick={() => setTab('lobby')}>
+              LOBBY
+            </button>
+            <button className={`bh-nav-btn ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>
+              ROM VAULT
+            </button>
+            <button className={`bh-nav-btn ${tab === 'competitive' ? 'active' : ''}`} onClick={() => setTab('competitive')}>
+              TOURNAMENTS
+            </button>
+            <button className={`bh-nav-btn ${tab === 'replays' ? 'active' : ''}`} onClick={() => setTab('replays')}>
+              REPLAYS
+            </button>
+            <button className="bh-nav-btn" onClick={() => setShowControls(true)}>
+              SETTINGS
+            </button>
+            {room && (
+              <button className={`bh-nav-btn ${tab === 'room' ? 'active' : ''}`} onClick={() => setTab('room')}>
+                ROOM {room.code}
+              </button>
+            )}
+          </nav>
+
+          <div className="bh-right">
+            <span className="bh-ping-pill mono">
+              <span className="dot-live" />
+              {avgPing !== null ? `${avgPing}ms P2P` : 'P2P Online'}
+            </span>
+
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowFriendsDrawer((v) => !v)}
+              title="Lista de Amigos"
+              style={{
+                borderColor: showFriendsDrawer ? 'var(--crimson)' : undefined,
+                background: showFriendsDrawer ? 'rgba(225, 29, 72, 0.14)' : undefined,
+              }}
+            >
+              <Users size={13} color={friendRequests.length > 0 ? '#fb7185' : '#94a3b8'} />
+              AMIGOS
+              {friendRequests.length > 0 && (
+                <span
+                  className="mono"
+                  style={{
+                    background: '#e11d48',
+                    color: '#fff',
+                    borderRadius: 99,
+                    padding: '0 5px',
+                    fontSize: 10,
+                    fontWeight: 800,
+                  }}
+                >
+                  +{friendRequests.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              className="profile-chip"
+              onClick={() => setShowProfile(true)}
+              title={profile.isGuest ? 'Criar Conta ou Entrar' : 'Gerenciar Conta e Perfil Social'}
+              style={{ cursor: 'pointer', textAlign: 'left', padding: '4px 10px 4px 5px', borderRadius: 999 }}
+            >
               <img
                 src={profile.avatarSrc}
                 alt={profile.nickname}
-                style={{ width: 30, height: 30, borderRadius: 6, objectFit: 'cover', display: 'block' }}
+                style={{ width: 26, height: 26, borderRadius: '50%', objectFit: 'cover', display: 'block' }}
               />
-            </div>
-            <div className="col" style={{ gap: 1 }}>
-              <span style={{ color: '#fff', fontWeight: 800, fontSize: 12, letterSpacing: '0.02em' }}>
+              <span style={{ color: '#fff', fontWeight: 700, fontSize: 12.5 }}>
                 {profile.nickname}
               </span>
-              <span className="muted mono" style={{ fontSize: 9.5, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                <Crown size={9} color={profile.isGuest ? '#f59e0b' : '#4ade80'} />{' '}
-                {profile.isGuest ? 'CRIAR CONTA' : `@${profile.username}`}
-              </span>
-            </div>
-          </button>
-        </div>
-      </header>
-
-      {/* 2. SUB-NAVIGATION TAB BAR */}
-      <nav className="subnav-bar">
-        <div className="subnav-tabs">
-          <button className={`subnav-tab ${tab === 'home' ? 'active' : ''}`} onClick={() => setTab('home')}>
-            PLAY
-          </button>
-          <button className={`subnav-tab ${tab === 'vault' ? 'active' : ''}`} onClick={() => setTab('vault')}>
-            ROM VAULT
-          </button>
-          <button className={`subnav-tab ${tab === 'competitive' ? 'active' : ''}`} onClick={() => setTab('competitive')}>
-            TOURNAMENTS
-          </button>
-          <button className={`subnav-tab ${tab === 'replays' ? 'active' : ''}`} onClick={() => setTab('replays')}>
-            REPLAYS
-          </button>
-          <button className="subnav-tab" onClick={() => setShowControls(true)}>
-            SETTINGS
-          </button>
-          {room && (
-            <button className={`subnav-tab ${tab === 'room' ? 'active' : ''}`} onClick={() => setTab('room')}>
-              ROOM {room.code}
             </button>
-          )}
-        </div>
-
-        <div className="row" style={{ gap: 6 }}>
-          <button
-            className="btn btn-sm"
-            onClick={() => void handleClearCache()}
-            title="Limpar cache e Service Worker do navegador (mantém suas ROMs no ROM Vault)"
-          >
-            <RefreshCw size={12} /> Limpar Cache
-          </button>
-          <button className="icon-btn" onClick={() => setTab('vault')} title="Buscar ROMs">
-            <Search size={16} />
-          </button>
-          <button className="icon-btn" title="Notificações">
-            <Bell size={16} color={incomingChallenge ? '#e11d48' : undefined} />
-          </button>
-        </div>
-      </nav>
-
-      {/* 3. LEFT SIDEBAR: GAMES & CHANNELS */}
-      <aside className="sidebar">
-        <div className="sidebar-header">
-          <span className="sidebar-title">GAMES & CHANNELS</span>
-          <button className="add-btn" onClick={() => setTab('vault')}>+ ADD</button>
-        </div>
-
-        {GAME_CATALOG.filter((g) => !g.builtIn).map((g) => {
-          const ready = isGameRomReady(g);
-          return (
-            <button
-              key={g.id}
-              className={`channel-item ${selectedGameId === g.id ? 'active' : ''}`}
-              onClick={() => {
-                setSelectedGameId(g.id);
-                setQuickMatchActive(false);
-                setRankedMatchActive(false);
-                setTab('lobby');
-              }}
-            >
-              <div className="cab-thumb" style={{ padding: 2, background: 'transparent', border: 'none' }}>
-                <img
-                  src={CABINET_ASSETS[g.id] ?? '/assets/cabinets/sfiii3n.png'}
-                  alt={g.shortTitle}
-                  style={{ width: 34, height: 34, objectFit: 'contain', display: 'block' }}
-                />
-              </div>
-              <div className="channel-meta">
-                <span className="channel-name">{g.title.replace('Street Fighter III: ', 'SFIII: ')}</span>
-                {ready ? (
-                  <span className="channel-badge">Pronto p/ jogar</span>
-                ) : (
-                  <span className="channel-badge watch-only">
-                    <Eye size={10} /> Assistir
-                  </span>
-                )}
-              </div>
-            </button>
-          );
-        })}
-      </aside>
+          </div>
+        </header>
+      )}
 
       {/* 4. MAIN WORKSPACE */}
-      <main className="main-area" style={tab === 'room' ? { padding: 0 } : undefined}>
+      <div className={isClassicUi ? undefined : 'bh-body'} style={isClassicUi ? { display: 'contents' } : undefined}>
+      {!isClassicUi && showSidebarInBh && sidebarContent}
+      <main
+        className={isClassicUi ? 'main-area' : 'bh-body-main'}
+        style={
+          tab === 'room' || (!isClassicUi && (tab === 'home' || tab === 'arena'))
+            ? { padding: 0 }
+            : !isClassicUi
+              ? { padding: '20px 24px', gap: 16 }
+              : undefined
+        }
+      >
         {toast && (
           <div className="card between" style={{ borderColor: 'var(--crimson)', background: 'var(--crimson-soft)' }}>
             <span>{toast}</span>
@@ -898,9 +1013,114 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {tab === 'home' && (
+        {tab === 'home' && isClassicUi && (
+          <Suspense fallback={<div className="card muted" style={{ padding: 24 }}>Carregando...</div>}>
+            <HomeViewClassic
+              selfId={profile.id}
+              openRooms={openRooms}
+              onlinePlayers={globalPlayers}
+              friends={friends}
+              friendRequests={friendRequests}
+              directMessages={directMessages}
+              cabinetAssets={CABINET_ASSETS}
+              readyGames={GAME_CATALOG.filter((g) => !g.builtIn && isGameRomReady(g))}
+              onJoinRoom={(code, gameId, role) => {
+                openP2PRoom({
+                  code: code.trim().toUpperCase(),
+                  gameId,
+                  format: 'ft3',
+                  mode: 'versus',
+                  isHost: false,
+                  preferredRole: role,
+                });
+              }}
+              onSelectGameLobby={(gameId) => {
+                setSelectedGameId(gameId);
+                setTab('lobby');
+              }}
+              onQuickCreateRoom={(gameId) => {
+                const code = generateRoomCode();
+                openP2PRoom({ code, gameId, format: 'ft3', mode: 'versus', isHost: true });
+              }}
+              onChallengePlayer={(target, gameId, format) => {
+                const targetGame = getGameById(gameId);
+                const fromHasRom = targetGame ? isGameRomReady(targetGame) : false;
+                const offer: ChallengeOffer = {
+                  id: `gch_${Date.now().toString(36)}`,
+                  gameId,
+                  fromPlayerId: profile.id,
+                  fromNickname: profile.nickname,
+                  toPlayerId: target.id,
+                  toNickname: target.nickname,
+                  format,
+                  ranked: false,
+                  createdAt: Date.now(),
+                };
+                p2pGlobalRef.current.sendChallenge(target.peerId, offer, fromHasRom);
+                setToast(`Desafio ${format.toUpperCase()} enviado para ${target.nickname}!`);
+              }}
+              onSendFriendRequest={(target) => {
+                p2pGlobalRef.current.sendFriendRequest(target.peerId);
+                void sendCloudFriendRequest(profile.id, target.id);
+                setToast(`Pedido de amizade enviado para ${target.nickname}!`);
+              }}
+              onRespondFriendRequest={(req, accept) => {
+                setFriendRequests((prev) => prev.filter((r) => r.id !== req.id));
+                if (accept) {
+                  if (req.fromPeerId) p2pGlobalRef.current.acceptFriendRequest(req.fromPeerId);
+                  void acceptCloudFriendRequest(req.fromId, profile.id);
+                  setFriends((prev) => {
+                    if (prev.some((f) => f.id === req.fromId)) return prev;
+                    const next = [
+                      ...prev,
+                      {
+                        id: req.fromId,
+                        username: req.fromUsername,
+                        nickname: req.fromNickname,
+                        country: req.fromCountry,
+                        avatarSrc: req.fromAvatarSrc,
+                        addedAt: Date.now(),
+                      },
+                    ];
+                    localStorage.setItem('fightcade-neo-friends', JSON.stringify(next));
+                    return next;
+                  });
+                  setToast(`${req.fromNickname} agora é seu amigo!`);
+                } else {
+                  void deleteCloudFriendship(profile.id, req.fromId);
+                }
+              }}
+              onRemoveFriend={(friendId) => {
+                void deleteCloudFriendship(profile.id, friendId);
+                setFriends((prev) => {
+                  const next = prev.filter((f) => f.id !== friendId);
+                  localStorage.setItem('fightcade-neo-friends', JSON.stringify(next));
+                  return next;
+                });
+                setToast('Amigo removido da sua lista.');
+              }}
+              onSendDirectMessage={(target, text) => {
+                const sent = p2pGlobalRef.current.sendDirectMessage(target.peerId, target.id, text);
+                void sendCloudDirectMessage(profile.id, target.id, text);
+                if (sent) {
+                  setDirectMessages((prev) => {
+                    const next = [...prev, sent];
+                    saveDirectMessages(next);
+                    return next;
+                  });
+                }
+              }}
+              onOpenVault={() => setTab('vault')}
+            />
+          </Suspense>
+        )}
+
+        {tab === 'home' && !isClassicUi && (
           <HomeView
             selfId={profile.id}
+            selectedGame={selectedGame}
+            selfRating={currentRating}
+            livePingMs={avgPing}
             openRooms={openRooms}
             onlinePlayers={globalPlayers}
             friends={friends}
@@ -908,6 +1128,22 @@ export const App: React.FC = () => {
             directMessages={directMessages}
             cabinetAssets={CABINET_ASSETS}
             readyGames={GAME_CATALOG.filter((g) => !g.builtIn && isGameRomReady(g))}
+            onSelectGame={(gameId) => setSelectedGameId(gameId)}
+            onStartQuickMatch={(gameId) => {
+              setSelectedGameId(gameId);
+              setTab('lobby');
+              setQuickMatchActive(true);
+            }}
+            onStartSolo={(gameId) => {
+              const g = getGameById(gameId) ?? selectedGame;
+              const stored = findStoredRomForGame(g);
+              setArenaSession({
+                game: stored ? { ...g, romName: stored.romName } : g,
+                mode: 'training',
+                selfId: profile.id,
+              });
+              setTab('arena');
+            }}
             onJoinRoom={(code, gameId, role) => {
               openP2PRoom({
                 code: code.trim().toUpperCase(),
@@ -1197,6 +1433,10 @@ export const App: React.FC = () => {
             game={selectedGame}
             playerName={profile.nickname}
             rating={currentRating}
+            onEnterRankedQueue={() => {
+              setTab('lobby');
+              setRankedMatchActive(true);
+            }}
             onUpdateRating={(next) => {
               const updated = {
                 ...profile,
@@ -1210,6 +1450,7 @@ export const App: React.FC = () => {
         )}
         </Suspense>
       </main>
+      </div>
 
       {/* Incoming Challenge Modal */}
       {incomingChallenge && (
@@ -1295,6 +1536,7 @@ export const App: React.FC = () => {
           gameId={selectedGame.id}
           onClose={() => setShowControls(false)}
           onSave={(p) => setInputProfile(p)}
+          onClearCache={() => void handleClearCache()}
         />
       )}
 
