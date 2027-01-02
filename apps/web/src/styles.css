@@ -1985,6 +1985,57 @@ html, body, #root {
   }
 }
 
+/* ==================== QUICK MATCH VERSUS RADAR ==================== */
+.qm-radar-card {
+  gap: 12px;
+}
+
+.qm-radar-ring {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 4px;
+}
+
+.qm-radar-core {
+  position: relative;
+  z-index: 2;
+  width: 62px;
+  height: 62px;
+  border-radius: 16px;
+  background: #141926;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.qm-radar-pulse {
+  position: absolute;
+  inset: 0;
+  border-radius: 20px;
+  border: 2px solid rgba(244, 63, 94, 0.55);
+  animation: qmPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.qm-radar-pulse.ranked {
+  border-color: rgba(245, 158, 11, 0.6);
+}
+
+@keyframes qmPulse {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.9;
+  }
+  100% {
+    transform: scale(1.42);
+    opacity: 0;
+  }
+}
+
 @media (max-width: 1024px) {
   .bh-lower {
     grid-template-columns: 1fr;

@@ -54,6 +54,7 @@ import {
 } from './services/supabase-client.js';
 import { HomeView, type SavedFriend } from './components/HomeView.js';
 import { LobbyView } from './components/LobbyView.js';
+import { QuickMatchView } from './components/QuickMatchView.js';
 import { RoomView } from './components/RoomView.js';
 import type { ArenaSession } from './components/ArenaView.js';
 import { ControlsModal } from './components/ControlsModal.js';
@@ -68,7 +69,7 @@ const ReplaysView = lazy(() => import('./components/ReplaysView.js').then((m) =>
 const CompetitiveView = lazy(() => import('./components/CompetitiveView.js').then((m) => ({ default: m.CompetitiveView })));
 import { Bell, Check, Crown, Eye, Heart, Lock, RefreshCw, Search, Swords, Users, X } from 'lucide-react';
 
-type ActiveTab = 'home' | 'lobby' | 'vault' | 'replays' | 'competitive' | 'room' | 'arena';
+type ActiveTab = 'home' | 'lobby' | 'vault' | 'replays' | 'competitive' | 'room' | 'arena' | 'quickmatch';
 
 const CABINET_ASSETS: Record<string, string> = {
   sfiii3n: '/assets/cabinets/sfiii3n.png',
@@ -1151,8 +1152,9 @@ export const App: React.FC = () => {
             onSelectGame={(gameId) => setSelectedGameId(gameId)}
             onStartQuickMatch={(gameId) => {
               setSelectedGameId(gameId);
-              setTab('lobby');
+              setRankedMatchActive(false);
               setQuickMatchActive(true);
+              setTab('quickmatch');
             }}
             onStartSolo={(gameId) => {
               const g = getGameById(gameId) ?? selectedGame;
@@ -1255,6 +1257,47 @@ export const App: React.FC = () => {
           />
         )}
 
+        {tab === 'quickmatch' && (
+          <QuickMatchView
+            game={selectedGame}
+            mode={rankedMatchActive ? 'ranked' : 'quick'}
+            seconds={rankedMatchActive ? rankedMatchSeconds : quickMatchSeconds}
+            selfId={profile.id}
+            selfNickname={profile.nickname}
+            selfAvatarSrc={profile.avatarSrc}
+            selfRankTier={currentRating.tier}
+            selfRating={currentRating.rating}
+            romReady={selectedRomReady}
+            lobbyPlayers={lobbyPlayers}
+            onSwitchMode={(next) => {
+              if (next === 'ranked') {
+                setQuickMatchActive(false);
+                setRankedMatchActive(true);
+              } else {
+                setRankedMatchActive(false);
+                setQuickMatchActive(true);
+              }
+            }}
+            onCancel={() => {
+              setQuickMatchActive(false);
+              setRankedMatchActive(false);
+              setTab('home');
+            }}
+            onOpenLobby={() => setTab('lobby')}
+            onCreatePrivateRoom={() => {
+              setQuickMatchActive(false);
+              setRankedMatchActive(false);
+              const code = generateRoomCode();
+              openP2PRoom({ code, gameId: selectedGame.id, format: 'ft3', mode: 'versus', isHost: true });
+            }}
+            onOpenTraining={() => {
+              setQuickMatchActive(false);
+              setRankedMatchActive(false);
+              launchLocalGame(selectedGame, true);
+            }}
+          />
+        )}
+
         {tab === 'lobby' && (
           <LobbyView
             game={selectedGame}
@@ -1273,7 +1316,7 @@ export const App: React.FC = () => {
               setQuickMatchActive((prev) => {
                 const next = !prev;
                 if (next) {
-                  setToast(`Quick Match ativado em ${selectedGame.shortTitle}. Aguardando oponente online...`);
+                  setTab('quickmatch');
                 }
                 return next;
               });
@@ -1283,7 +1326,7 @@ export const App: React.FC = () => {
               setRankedMatchActive((prev) => {
                 const next = !prev;
                 if (next) {
-                  setToast(`🏆 Fila RANKED (FT3) ativada em ${selectedGame.shortTitle} (ELO ${currentRating.rating})!`);
+                  setTab('quickmatch');
                 }
                 return next;
               });
@@ -1455,8 +1498,9 @@ export const App: React.FC = () => {
             playerName={profile.nickname}
             rating={currentRating}
             onEnterRankedQueue={() => {
-              setTab('lobby');
+              setQuickMatchActive(false);
               setRankedMatchActive(true);
+              setTab('quickmatch');
             }}
             onUpdateRating={(next) => {
               const updated = {
