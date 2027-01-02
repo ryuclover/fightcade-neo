@@ -26,6 +26,19 @@
       ]
     }
   ],
+  "redirects": [
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "fightcade-neo.vercel.app"
+        }
+      ],
+      "destination": "https://neoarcade-gg.vercel.app/:path*",
+      "permanent": true
+    }
+  ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/$1" },
     { "source": "/r/:code", "destination": "/api/invite?room=:code" },
