@@ -35,7 +35,29 @@
           "value": "fightcade-neo.vercel.app"
         }
       ],
-      "destination": "https://neoarcade-gg.vercel.app/:path*",
+      "destination": "https://neoarcade.me/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "neoarcade-gg.vercel.app"
+        }
+      ],
+      "destination": "https://neoarcade.me/:path*",
+      "permanent": true
+    },
+    {
+      "source": "/:path*",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.neoarcade.me"
+        }
+      ],
+      "destination": "https://neoarcade.me/:path*",
       "permanent": true
     }
   ],
