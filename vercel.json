@@ -28,36 +28,36 @@
   ],
   "redirects": [
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "fightcade-neo.vercel.app"
         }
       ],
-      "destination": "https://neoarcade.me/:path*",
+      "destination": "https://neoarcade.me/$1",
       "permanent": true
     },
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "neoarcade-gg.vercel.app"
         }
       ],
-      "destination": "https://neoarcade.me/:path*",
+      "destination": "https://neoarcade.me/$1",
       "permanent": true
     },
     {
-      "source": "/:path*",
+      "source": "/(.*)",
       "has": [
         {
           "type": "host",
           "value": "www.neoarcade.me"
         }
       ],
-      "destination": "https://neoarcade.me/:path*",
+      "destination": "https://neoarcade.me/$1",
       "permanent": true
     }
   ],
