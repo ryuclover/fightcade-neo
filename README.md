@@ -9,7 +9,7 @@
 
 Emulador de arcade e plataforma de netplay rodando direto no navegador, sem instalar cliente desktop nem abrir portas no roteador. Usa um build customizado do **FinalBurn Neo (FBNeo)** compilado em **WebAssembly** com rollback determinístico (estilo GGPO) sobre WebRTC DataChannel, ranking Glicko-2 e contas/amigos via Supabase.
 
-**[Testar online](https://neoarcade-gg.vercel.app)**
+**[Testar online](https://neoarcade.me)**
 
 ![Street Fighter III: 3rd Strike rodando a 60 FPS no navegador](docs/screenshots/neoarcade-gameplay.png)
 

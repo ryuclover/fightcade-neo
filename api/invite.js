@@ -25,6 +25,8 @@ function esc(str) {
 }
 
 const ALLOWED_HOSTS = new Set([
+  'neoarcade.me',
+  'www.neoarcade.me',
   'neoarcade-gg.vercel.app',
   'neoarcade.vercel.app',
   'fightcade-neo.vercel.app',
@@ -41,7 +43,7 @@ export default function handler(req, res) {
     ALLOWED_HOSTS.has(rawHostHeader) ||
     /^(fightcade|neoarcade)-[a-z0-9-]+\.vercel\.app$/.test(rawHostHeader)
       ? rawHostHeader
-      : 'neoarcade-gg.vercel.app';
+      : 'neoarcade.me';
   const proto = safeHost.startsWith('localhost') ? 'http' : 'https';
   const origin = `${proto}://${safeHost}`;
 
