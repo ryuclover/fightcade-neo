@@ -1,7 +1,24 @@
 import React, { useEffect } from 'react';
-import { ExternalLink, Heart, Server, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Coins, ExternalLink, Heart, Server, ShieldCheck, Sparkles, X } from 'lucide-react';
 
-const MONTHLY_SUPPORT_URL = 'https://mpago.la/17J3W9T';
+const SUPPORT_TIERS = [
+  {
+    id: 'tier-1',
+    title: 'Ficha de Fliperama',
+    price: 'R$ 1/mês',
+    description: 'Um apoio simbólico que ajuda a manter o projeto vivo e gratuito.',
+    url: 'https://mpago.la/1DBbHbg',
+    featured: false,
+  },
+  {
+    id: 'tier-5',
+    title: 'Apoio Voluntário',
+    price: 'R$ 5/mês',
+    description: 'Ajuda nos custos de hospedagem, banco e evolução contínua do netcode.',
+    url: 'https://mpago.la/17J3W9T',
+    featured: true,
+  },
+];
 
 interface SupportModalProps {
   onClose: () => void;
@@ -23,7 +40,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({ onClose }) => {
         role="dialog"
         aria-modal="true"
         aria-label="Apoiar o projeto NEOARCADE"
-        style={{ maxWidth: 480, gap: 16 }}
+        style={{ maxWidth: 520, gap: 16 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="between">
@@ -56,68 +73,79 @@ export const SupportModal: React.FC<SupportModalProps> = ({ onClose }) => {
 
         <p style={{ margin: 0, fontSize: 13, lineHeight: 1.6, color: '#cbd5e1' }}>
           O <strong>NEOARCADE</strong> é desenvolvido de forma independente para manter os clássicos de arcade jogáveis
-          online direto no navegador em 60 FPS. Se o projeto te diverte, qualquer apoio ajuda a manter a infraestrutura
-          e o desenvolvimento ativo.
+          online direto no navegador em 60 FPS. Se o projeto te diverte, qualquer apoio voluntário ajuda a manter a
+          infraestrutura e o desenvolvimento ativo.
         </p>
 
-        <div
-          style={{
-            padding: 16,
-            borderRadius: 12,
-            background: 'linear-gradient(135deg, rgba(225, 29, 72, 0.1), rgba(56, 189, 248, 0.08))',
-            border: '1px solid rgba(244, 63, 94, 0.28)',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 12,
-          }}
-        >
-          <div className="between">
-            <div className="row" style={{ gap: 8 }}>
-              <Sparkles size={16} color="#fbbf24" />
-              <strong style={{ fontSize: 14, color: '#f8fafc' }}>Apoio Mensal Voluntário</strong>
-            </div>
-            <span
+        <div className="col" style={{ gap: 10 }}>
+          {SUPPORT_TIERS.map((tier) => (
+            <div
+              key={tier.id}
               style={{
-                fontSize: 11,
-                fontWeight: 700,
-                padding: '2px 8px',
-                borderRadius: 999,
-                background: 'rgba(56, 189, 248, 0.15)',
-                color: '#7dd3fc',
-                border: '1px solid rgba(56, 189, 248, 0.3)',
+                padding: 14,
+                borderRadius: 12,
+                background: tier.featured
+                  ? 'linear-gradient(135deg, rgba(225, 29, 72, 0.12), rgba(56, 189, 248, 0.08))'
+                  : 'rgba(255, 255, 255, 0.03)',
+                border: tier.featured
+                  ? '1px solid rgba(244, 63, 94, 0.38)'
+                  : '1px solid var(--border-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
               }}
             >
-              Mercado Pago
-            </span>
-          </div>
+              <div className="between">
+                <div className="row" style={{ gap: 8 }}>
+                  {tier.featured ? <Sparkles size={16} color="#fbbf24" /> : <Coins size={16} color="#38bdf8" />}
+                  <strong style={{ fontSize: 14, color: '#f8fafc' }}>{tier.title}</strong>
+                </div>
+                <span
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 800,
+                    padding: '3px 9px',
+                    borderRadius: 999,
+                    background: tier.featured ? 'rgba(225, 29, 72, 0.2)' : 'rgba(56, 189, 248, 0.14)',
+                    color: tier.featured ? '#fda4af' : '#7dd3fc',
+                    border: tier.featured
+                      ? '1px solid rgba(244, 63, 94, 0.35)'
+                      : '1px solid rgba(56, 189, 248, 0.3)',
+                  }}
+                >
+                  {tier.price}
+                </span>
+              </div>
 
-          <div className="col" style={{ gap: 6, fontSize: 12.5, color: '#cbd5e1' }}>
-            <div className="row" style={{ gap: 8 }}>
-              <Server size={13} color="#38bdf8" />
-              <span>Ajuda nos custos de hospedagem, banco e evolução do netcode</span>
-            </div>
-            <div className="row" style={{ gap: 8 }}>
-              <ShieldCheck size={13} color="#4ade80" />
-              <span>Checkout seguro pelo Mercado Pago • Cancele quando quiser</span>
-            </div>
-          </div>
+              <span style={{ fontSize: 12.5, color: '#94a3b8', lineHeight: 1.5 }}>{tier.description}</span>
 
-          <a
-            href={MONTHLY_SUPPORT_URL}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="btn btn-primary"
-            style={{
-              textDecoration: 'none',
-              justifyContent: 'center',
-              padding: '11px 16px',
-              fontSize: 13.5,
-              fontWeight: 800,
-              gap: 8,
-            }}
-          >
-            <Heart size={15} /> Apoiar via Mercado Pago <ExternalLink size={14} />
-          </a>
+              <a
+                href={tier.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={`btn ${tier.featured ? 'btn-primary' : ''}`}
+                style={{
+                  textDecoration: 'none',
+                  justifyContent: 'center',
+                  padding: '9px 14px',
+                  fontSize: 13,
+                  fontWeight: 700,
+                  gap: 8,
+                }}
+              >
+                <Heart size={14} /> Apoiar com {tier.price} via Mercado Pago <ExternalLink size={13} />
+              </a>
+            </div>
+          ))}
+        </div>
+
+        <div className="row" style={{ gap: 14, justifyContent: 'center', fontSize: 11.5, color: '#94a3b8', flexWrap: 'wrap' }}>
+          <span className="row" style={{ gap: 5 }}>
+            <ShieldCheck size={13} color="#4ade80" /> Checkout seguro Mercado Pago
+          </span>
+          <span className="row" style={{ gap: 5 }}>
+            <Server size={13} color="#38bdf8" /> Cancele quando quiser
+          </span>
         </div>
 
         <p
