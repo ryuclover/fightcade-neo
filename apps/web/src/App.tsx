@@ -59,6 +59,7 @@ import type { ArenaSession } from './components/ArenaView.js';
 import { ControlsModal } from './components/ControlsModal.js';
 import { AuthModal } from './components/AuthModal.js';
 import { LegalModal, type LegalTab } from './components/LegalModal.js';
+import { SupportModal } from './components/SupportModal.js';
 
 const ArenaView = lazy(() => import('./components/ArenaView.js').then((m) => ({ default: m.ArenaView })));
 const HomeViewClassic = lazy(() => import('./components/HomeViewClassic.js').then((m) => ({ default: m.HomeViewClassic })));
@@ -160,6 +161,7 @@ export const App: React.FC = () => {
   const [showProfile, setShowProfile] = useState(false);
   const [showFriendsDrawer, setShowFriendsDrawer] = useState(false);
   const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
+  const [showSupport, setShowSupport] = useState(false);
   const [inputProfile, setInputProfile] = useState<InputProfile>(() => loadInputProfile('sfiii3n'));
   const [toast, setToast] = useState<string | null>(null);
 
@@ -1470,6 +1472,13 @@ export const App: React.FC = () => {
               <button type="button" onClick={() => setLegalTab('licenses')}>
                 Licenças Open Source
               </button>
+              <button
+                type="button"
+                onClick={() => setShowSupport(true)}
+                style={{ color: '#fb7185', fontWeight: 700 }}
+              >
+                ♥ Apoiar o Projeto
+              </button>
             </div>
           </footer>
         )}
@@ -1743,6 +1752,7 @@ export const App: React.FC = () => {
       )}
 
       {legalTab && <LegalModal initialTab={legalTab} onClose={() => setLegalTab(null)} />}
+      {showSupport && <SupportModal onClose={() => setShowSupport(false)} />}
     </div>
   );
 };
