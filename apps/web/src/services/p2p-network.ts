@@ -202,14 +202,19 @@ export class P2PGlobalRoomsClient {
     };
 
     const emitPlayers = () => {
-      const list: GlobalOnlinePlayer[] = [];
+      const byId = new Map<string, GlobalOnlinePlayer>();
       if (this.selfPresence) {
-        list.push({ ...this.selfPresence, peerId: this.localPeerId, pingMs: 0 });
+        byId.set(this.selfPresence.id, { ...this.selfPresence, peerId: this.localPeerId, pingMs: 0 });
       }
       for (const p of this.remotePlayers.values()) {
-        list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+        if (this.selfPresence && p.id === this.selfPresence.id) continue;
+        const nextPing = this.peerRtt.get(p.peerId) ?? p.pingMs;
+        const existing = byId.get(p.id);
+        if (!existing || nextPing < existing.pingMs) {
+          byId.set(p.id, { ...p, pingMs: nextPing });
+        }
       }
-      this.onPlayersChange?.(list);
+      this.onPlayersChange?.(Array.from(byId.values()));
     };
 
     pubAction.onMessage((listing, { peerId }) => {
@@ -317,11 +322,17 @@ export class P2PGlobalRoomsClient {
   public updatePresence(presence: Omit<GlobalOnlinePlayer, 'peerId' | 'pingMs'>): void {
     this.selfPresence = presence;
     void this.presAction?.send(presence).catch(() => {});
-    const list: GlobalOnlinePlayer[] = [{ ...presence, peerId: this.localPeerId, pingMs: 0 }];
+    const byId = new Map<string, GlobalOnlinePlayer>();
+    byId.set(presence.id, { ...presence, peerId: this.localPeerId, pingMs: 0 });
     for (const p of this.remotePlayers.values()) {
-      list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+      if (p.id === presence.id) continue;
+      const nextPing = this.peerRtt.get(p.peerId) ?? p.pingMs;
+      const existing = byId.get(p.id);
+      if (!existing || nextPing < existing.pingMs) {
+        byId.set(p.id, { ...p, pingMs: nextPing });
+      }
     }
-    this.onPlayersChange?.(list);
+    this.onPlayersChange?.(Array.from(byId.values()));
   }
 
   public publishRoom(listing: PublicRoomListing | null): void {
@@ -508,9 +519,9 @@ export class P2PLobbyClient {
     const activeMatchesByPeer = new Map<string, ActiveMatchInfo>();
 
     const emitState = () => {
-      const list: ExtendedLobbyPlayer[] = [];
+      const byId = new Map<string, ExtendedLobbyPlayer>();
       if (this.selfPresence) {
-        list.push({
+        byId.set(this.selfPresence.id, {
           id: this.selfPresence.id,
           peerId: this.localPeerId,
           nickname: this.selfPresence.nickname,
@@ -529,13 +540,21 @@ export class P2PLobbyClient {
         });
       }
       for (const p of this.peers.values()) {
-        list.push({ ...p, pingMs: this.peerRtt.get(p.peerId) ?? p.pingMs });
+        if (this.selfPresence && p.id === this.selfPresence.id) continue;
+        const nextPing = this.peerRtt.get(p.peerId) ?? p.pingMs;
+        const existing = byId.get(p.id);
+        if (!existing || nextPing < existing.pingMs) {
+          byId.set(p.id, { ...p, pingMs: nextPing });
+        }
       }
-      const matches = Array.from(activeMatchesByPeer.values());
+      const matchesByCode = new Map<string, ActiveMatchInfo>();
       if (this.selfPresence?.activeMatch) {
-        matches.unshift(this.selfPresence.activeMatch);
+        matchesByCode.set(this.selfPresence.activeMatch.roomCode, this.selfPresence.activeMatch);
       }
-      this.onPeersChange?.(list, matches);
+      for (const m of activeMatchesByPeer.values()) {
+        if (!matchesByCode.has(m.roomCode)) matchesByCode.set(m.roomCode, m);
+      }
+      this.onPeersChange?.(Array.from(byId.values()), Array.from(matchesByCode.values()));
     };
 
     const tryPairQuickMatch = () => {
@@ -546,6 +565,7 @@ export class P2PLobbyClient {
 
       // Sort candidates by closest ELO rating when searching Ranked!
       const candidates = Array.from(this.peers.values())
+        .filter((remote) => remote.id !== this.selfPresence!.id)
         .filter((remote) => (wantRanked ? remote.searchingRanked : remote.searchingQuickMatch))
         .sort(
           (a, b) =>
