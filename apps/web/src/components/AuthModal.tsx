@@ -38,16 +38,20 @@ const AVATAR_OPTIONS = [
   '/assets/avatars/neo_7.svg',
 ];
 
+import type { LegalTab } from './LegalModal.js';
+
 interface AuthModalProps {
   currentAccount: UserAccount;
   onClose: () => void;
   onAccountChange: (account: UserAccount) => void;
+  onOpenLegal?: (tab: LegalTab) => void;
 }
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   currentAccount,
   onClose,
   onAccountChange,
+  onOpenLegal,
 }) => {
   const [mode, setMode] = useState<'profile' | 'register' | 'login'>(
     currentAccount.isGuest ? 'register' : 'profile'
@@ -679,6 +683,27 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                     ? 'CRIAR MINHA CONTA'
                     : 'SALVAR ALTERAÇÕES'}
               </button>
+              {mode === 'register' && onOpenLegal && (
+                <p style={{ margin: '4px 0 0', fontSize: 11.5, color: '#64748b', textAlign: 'center', lineHeight: 1.5 }}>
+                  Ao criar uma conta, você concorda com os{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenLegal('terms')}
+                    style={{ background: 'none', border: 'none', padding: 0, color: '#cbd5e1', textDecoration: 'underline', cursor: 'pointer', fontSize: 11.5 }}
+                  >
+                    Termos de Uso
+                  </button>{' '}
+                  e a{' '}
+                  <button
+                    type="button"
+                    onClick={() => onOpenLegal('privacy')}
+                    style={{ background: 'none', border: 'none', padding: 0, color: '#cbd5e1', textDecoration: 'underline', cursor: 'pointer', fontSize: 11.5 }}
+                  >
+                    Política de Privacidade (LGPD)
+                  </button>
+                  .
+                </p>
+              )}
             </form>
           )}
         </div>

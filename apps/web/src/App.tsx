@@ -58,6 +58,7 @@ import { RoomView } from './components/RoomView.js';
 import type { ArenaSession } from './components/ArenaView.js';
 import { ControlsModal } from './components/ControlsModal.js';
 import { AuthModal } from './components/AuthModal.js';
+import { LegalModal, type LegalTab } from './components/LegalModal.js';
 
 const ArenaView = lazy(() => import('./components/ArenaView.js').then((m) => ({ default: m.ArenaView })));
 const HomeViewClassic = lazy(() => import('./components/HomeViewClassic.js').then((m) => ({ default: m.HomeViewClassic })));
@@ -93,7 +94,7 @@ function BrandJoystickIcon() {
   return (
     <img
       src="/logo.svg"
-      alt="Fightcade Neo Logo"
+      alt="NEOARCADE Logo"
       width={34}
       height={34}
       style={{ display: 'block', flexShrink: 0 }}
@@ -104,7 +105,7 @@ function BrandJoystickIcon() {
 export const App: React.FC = () => {
   const initialParams = new URLSearchParams(window.location.search);
   const obsMode = initialParams.get('obs');
-  const obsTitle = initialParams.get('name') ?? 'Fightcade Neo Tournament';
+  const obsTitle = initialParams.get('name') ?? 'NEOARCADE Tournament';
   const initialRoomParam = initialParams.get('room');
   const initialGameParam = initialParams.get('game');
 
@@ -158,6 +159,7 @@ export const App: React.FC = () => {
   const [showControls, setShowControls] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showFriendsDrawer, setShowFriendsDrawer] = useState(false);
+  const [legalTab, setLegalTab] = useState<LegalTab | null>(null);
   const [inputProfile, setInputProfile] = useState<InputProfile>(() => loadInputProfile('sfiii3n'));
   const [toast, setToast] = useState<string | null>(null);
 
@@ -665,7 +667,7 @@ export const App: React.FC = () => {
             padding: '10px 18px',
           }}
         >
-          <span style={{ color: '#e11d48', fontWeight: 900 }}>FIGHTCADE NEO</span>
+          <span style={{ color: '#e11d48', fontWeight: 900 }}>NEOARCADE</span>
           <span>|</span>
           <strong>{obsTitle}</strong>
           <span style={{ color: '#38bdf8' }}>LIVE</span>
@@ -783,7 +785,7 @@ export const App: React.FC = () => {
               style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer' }}
             >
               <BrandJoystickIcon />
-              <div className="brand-title">FIGHTCADE NEO</div>
+              <div className="brand-title">NEOARCADE</div>
             </button>
 
             <div className="telemetry-strip">
@@ -909,7 +911,7 @@ export const App: React.FC = () => {
             title="Voltar para a Tela Inicial"
           >
             <BrandJoystickIcon />
-            <span>FIGHTCADE NEO</span>
+            <span>NEOARCADE</span>
           </button>
 
           <nav className="bh-nav">
@@ -1449,6 +1451,28 @@ export const App: React.FC = () => {
           />
         )}
         </Suspense>
+
+        {tab !== 'arena' && (
+          <footer className="bh-legal-footer">
+            <span>
+              NEOARCADE • Emulação open-source &amp; rede P2P não-comercial. Nenhuma ROM ou BIOS é hospedada neste site.
+            </span>
+            <div className="bh-legal-links">
+              <button type="button" onClick={() => setLegalTab('terms')}>
+                Termos de Uso
+              </button>
+              <button type="button" onClick={() => setLegalTab('privacy')}>
+                Privacidade (LGPD)
+              </button>
+              <button type="button" onClick={() => setLegalTab('dmca')}>
+                DMCA / Remoção
+              </button>
+              <button type="button" onClick={() => setLegalTab('licenses')}>
+                Licenças Open Source
+              </button>
+            </div>
+          </footer>
+        )}
       </main>
       </div>
 
@@ -1694,6 +1718,10 @@ export const App: React.FC = () => {
         <AuthModal
           currentAccount={profile}
           onClose={() => setShowProfile(false)}
+          onOpenLegal={(t) => {
+            setShowProfile(false);
+            setLegalTab(t);
+          }}
           onAccountChange={(next) => {
             saveCurrentAccount(next);
             setProfile(next);
@@ -1713,6 +1741,8 @@ export const App: React.FC = () => {
           }}
         />
       )}
+
+      {legalTab && <LegalModal initialTab={legalTab} onClose={() => setLegalTab(null)} />}
     </div>
   );
 };

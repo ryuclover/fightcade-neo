@@ -1,4 +1,4 @@
-# Fightcade Neo
+# NEOARCADE
 
 [![CI](https://github.com/ryuclover/fightcade-neo/actions/workflows/ci.yml/badge.svg)](https://github.com/ryuclover/fightcade-neo/actions/workflows/ci.yml)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
@@ -24,7 +24,7 @@ Emulador de arcade e plataforma de netplay rodando direto no navegador, sem inst
 
 - **Core FBNeo customizado em WebAssembly (`cores/fbneo-wasm/bridge.cpp`).** Compilado via Emscripten sem wrapper do RetroArch para expor `retro_run()` síncrono frame a frame e um ring buffer de 12 save states diretamente na RAM do WASM (`~0.4 ms` por rollback em *Street Fighter III: 3rd Strike*).
 - **Rollback Netcode P2P (padrão) e Host-Stream P2P.**
-  - **GGPO Rollback:** troca de inputs em pacotes binários via WebRTC DataChannel não-ordenado (`ordered: false, maxRetransmits: 0`), janela máxima de 8 frames, verificação periódica de checksum da RAM (FNV-1a) e sincronização automática da ROM por SHA-256 caso apenas um jogador tenha o arquivo ou os dumps sejam de revisões diferentes.
+  - **GGPO Rollback:** troca de inputs em pacotes binários via WebRTC DataChannel não-ordenado (`ordered: false, maxRetransmits: 0`), janela máxima de 8 frames, verificação periódica de checksum da RAM (FNV-1a) e verificação de integridade por SHA-256 com sincronização P2P opcional em memória entre participantes da sala.
   - **Host-Stream P2P:** opção alternativa onde o host transmite o vídeo `768×448` e áudio via WebRTC e recebe os inputs do P2.
 - **ROM Vault local.** Armazenamento no navegador (IndexedDB + OPFS), identificação por SHA-256, shaders CRT, save states (`F5`/`F8`), tela cheia focada (`ESC`) e suporte a teclado + gamepad com SOCD Cleaner.
 - **Salas, convites e Ranked.** Salas com placar FT3/FT5, troca de lados (`P1 ↔ P2`), links `/r/:code` com OpenGraph dinâmico ([api/invite.js](api/invite.js)), fila Quick Match, Ranked com Glicko-2, King of the Hill (KOTH), amigos e chat direto usando Supabase Auth + RLS.
@@ -86,10 +86,13 @@ npm run typecheck   # checagem estrita de tipos
 npm test            # suíte Vitest
 ```
 
-## Aviso legal
+## Aviso legal e Créditos Open Source
 
-O repositório não inclui nem hospeda arquivos de ROMs. Cada usuário deve fornecer suas próprias cópias legais no ROM Vault local.
+- **Sem hospedagem de ROMs ou BIOS:** Este repositório e a instância publicada **não incluem, não hospedam e não distribuem** arquivos de ROMs, BIOS ou conteúdo protegido por direitos autorais. Cada usuário é responsável por fornecer suas próprias cópias legais no Cofre Local (IndexedDB/OPFS).
+- **Uso não-comercial:** O core de emulação **FinalBurn Neo (FBNeo)** é distribuído sob sua licença **não-comercial** — o projeto é gratuito e não comercializa acesso ao emulador.
+- **Créditos:** [FinalBurn Neo (FBNeo)](https://github.com/finalburnneo/FBNeo), [GGPO](https://github.com/pond3r/ggpo) (MIT), [libretro](https://github.com/libretro) (MIT) e [Trystero](https://github.com/dmotz/trystero) (MIT).
+- **DMCA / Remoção:** Caso algum detentor de direitos autorais solicite a remoção de artes ou referências de catálogo, abra uma [issue](https://github.com/ryuclover/fightcade-neo/issues) para atendimento imediato.
 
 ## Licença
 
-MIT — consulte [LICENSE](LICENSE).
+Código da aplicação web/netcode sob licença MIT — consulte [LICENSE](LICENSE). O binário do core FBNeo segue a licença não-comercial do projeto FinalBurn Neo.

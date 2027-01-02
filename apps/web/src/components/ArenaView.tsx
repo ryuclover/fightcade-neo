@@ -590,11 +590,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
             });
           } else {
             const p2pRoom = session.p2pRoom;
-            pushLog('info', 'netplay', 'ROM não encontrada no Vault local — baixando ROM temporária na RAM via P2P (apagada ao sair)...');
-            setStatusBanner('Baixando ROM temporária na RAM via P2P...');
+            pushLog('info', 'netplay', 'Arquivo ausente no cofre local — aguardando sincronização P2P temporária em RAM (descartada ao sair)...');
+            setStatusBanner('Sincronizando arquivo P2P em RAM...');
             setBootProgress({
               percent: 16,
-              stage: 'Aguardando oponente enviar ROM temporária na RAM (apagada ao sair)...',
+              stage: 'Aguardando sincronização P2P do arquivo da sala em RAM (descartado ao sair)...',
               done: false,
               failed: false,
             });
@@ -611,7 +611,7 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
                   const eta = etaSec ? ` · ~${etaSec}s` : '';
                   setBootProgress({
                     percent: Math.min(34, 16 + Math.round(pct * 0.18)),
-                    stage: `Baixando "${fName}" na RAM: ${pct}%${mb}${spd}${eta}`,
+                    stage: `Sincronizando arquivo P2P em RAM: ${pct}%${mb}${spd}${eta}`,
                     done: false,
                     failed: false,
                   });
@@ -638,11 +638,11 @@ export const ArenaView: React.FC<ArenaViewProps> = ({
               pushLog(
                 'info',
                 'netplay',
-                `ROM temporária "${ephemeralFileName}" (${(romBlob.size / (1024 * 1024)).toFixed(2)} MB) carregada em RAM (não salva em disco).`
+                `Arquivo P2P "${ephemeralFileName}" (${(romBlob.size / (1024 * 1024)).toFixed(2)} MB) carregado em RAM (não salvo em disco).`
               );
             } catch (err) {
-              pushLog('error', 'netplay', `Falha ao baixar ROM temporária via P2P: ${String(err)}`);
-              setBootProgress({ percent: 100, stage: 'Falha ao transferir ROM temporária via P2P', done: true, failed: true });
+              pushLog('error', 'netplay', `Falha na sincronização P2P do arquivo: ${String(err)}`);
+              setBootProgress({ percent: 100, stage: 'Falha na sincronização P2P do arquivo da sala', done: true, failed: true });
               window.removeEventListener('error', onWinErr);
               window.removeEventListener('unhandledrejection', onRej);
               return;

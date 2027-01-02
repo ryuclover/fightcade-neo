@@ -587,8 +587,8 @@ export const RoomView: React.FC<RoomViewProps> = ({
               Envie o link de convite para um amigo entrar na sala —{' '}
               <strong style={{ color: '#cbd5e1' }}>
                 {isHostStream
-                  ? 'Host-Stream P2P (entra instantâneo sem ROM)'
-                  : 'GGPO Rollback P2P (Padrão — 0% Desync • estilo Fightcade 2)'}
+                  ? 'Host-Stream P2P (streaming de vídeo instantâneo)'
+                  : 'GGPO Rollback P2P (Padrão — 0% Desync • 60 FPS Nativo)'}
               </strong>
             </span>
           )}
@@ -637,7 +637,7 @@ export const RoomView: React.FC<RoomViewProps> = ({
               isLocalHost
                 ? isHostStream
                   ? 'Modo atual: Host-Stream P2P (entra instantâneo). Clique para alternar para GGPO Rollback (Padrão • 0% Desync).'
-                  : 'Modo padrão: GGPO Rollback P2P (0% Desync • estilo Fightcade 2). Clique para alternar para Host-Stream P2P.'
+                  : 'Modo padrão: GGPO Rollback P2P (0% Desync • 60 FPS Nativo). Clique para alternar para Host-Stream P2P.'
                 : 'Apenas o host pode alternar o modo de transporte'
             }
           >

@@ -1,6 +1,6 @@
 {
-  "name": "Fightcade Neo",
-  "short_name": "Fightcade Neo",
+  "name": "NEOARCADE",
+  "short_name": "NEOARCADE",
   "description": "Arcade & Fighting Games no navegador com FBNeo WASM, Rollback Netcode WebRTC P2P, Training Mode++ e Replay Takeover.",
   "start_url": "/",
   "display": "standalone",

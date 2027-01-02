@@ -24,7 +24,12 @@ function esc(str) {
     .replace(/'/g, '&#39;');
 }
 
-const ALLOWED_HOSTS = new Set(['fightcade-neo.vercel.app', 'localhost:5173', 'localhost:3000']);
+const ALLOWED_HOSTS = new Set([
+  'fightcade-neo.vercel.app',
+  'neoarcade.vercel.app',
+  'localhost:5173',
+  'localhost:3000',
+]);
 
 export default function handler(req, res) {
   const rawHostHeader = String(req.headers['x-forwarded-host'] || req.headers.host || '')
@@ -32,7 +37,8 @@ export default function handler(req, res) {
     .trim()
     .toLowerCase();
   const safeHost =
-    ALLOWED_HOSTS.has(rawHostHeader) || /^fightcade-[a-z0-9-]+\.vercel\.app$/.test(rawHostHeader)
+    ALLOWED_HOSTS.has(rawHostHeader) ||
+    /^(fightcade|neoarcade)-[a-z0-9-]+\.vercel\.app$/.test(rawHostHeader)
       ? rawHostHeader
       : 'fightcade-neo.vercel.app';
   const proto = safeHost.startsWith('localhost') ? 'http' : 'https';
@@ -49,10 +55,10 @@ export default function handler(req, res) {
 
   const title = rawHost
     ? `${rawHost} te chamou para jogar ${game.title}!`
-    : `Venha jogar ${game.title} comigo no Fightcade Neo!`;
+    : `Venha jogar ${game.title} comigo no NEOARCADE!`;
 
   const description = rawRoom
-    ? `Entre na sala ${rawRoom} no Fightcade Neo — jogue direto no navegador sem precisar baixar a ROM!`
+    ? `Entre na sala ${rawRoom} no NEOARCADE — multiplayer P2P em 60 FPS direto no navegador!`
     : 'Jogue clássicos de arcade online direto no navegador com multiplayer P2P em 60 FPS!';
 
   const imageUrl = `${origin}${game.image}`;
@@ -69,7 +75,7 @@ export default function handler(req, res) {
   <meta name="theme-color" content="#e11d48" />
 
   <meta property="og:type" content="website" />
-  <meta property="og:site_name" content="Fightcade Neo" />
+  <meta property="og:site_name" content="NEOARCADE" />
   <meta property="og:url" content="${esc(canonicalUrl)}" />
   <meta property="og:title" content="${esc(title)}" />
   <meta property="og:description" content="${esc(description)}" />
