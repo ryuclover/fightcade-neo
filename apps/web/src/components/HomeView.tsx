@@ -11,6 +11,7 @@ import {
   Crown,
   Eye,
   Gamepad2,
+  Heart,
   Link2,
   MessageSquare,
   Play,
@@ -58,6 +59,7 @@ interface HomeViewProps {
   onRemoveFriend: (friendId: string) => void;
   onSendDirectMessage: (target: GlobalOnlinePlayer, text: string) => void;
   onOpenVault: () => void;
+  onOpenSupport?: () => void;
 }
 
 /**
@@ -160,6 +162,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onRemoveFriend,
   onSendDirectMessage,
   onOpenVault,
+  onOpenSupport,
 }) => {
   const [filterGameId, setFilterGameId] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -996,6 +999,19 @@ export const HomeView: React.FC<HomeViewProps> = ({
                 </button>
               </form>
             </div>
+          )}
+
+          {onOpenSupport && (
+            <button type="button" className="bh-support-card" onClick={onOpenSupport}>
+              <div className="bh-support-icon">
+                <Heart size={15} fill="#e11d48" />
+              </div>
+              <div className="bh-support-copy">
+                <strong>Apoie o NEOARCADE</strong>
+                <span>100% gratuito e sem anúncios • A partir de R$ 1/mês</span>
+              </div>
+              <span className="bh-support-cta">Apoiar</span>
+            </button>
           )}
         </div>
       </div>

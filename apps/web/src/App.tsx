@@ -66,7 +66,7 @@ const HomeViewClassic = lazy(() => import('./components/HomeViewClassic.js').the
 const RomVaultView = lazy(() => import('./components/RomVaultView.js').then((m) => ({ default: m.RomVaultView })));
 const ReplaysView = lazy(() => import('./components/ReplaysView.js').then((m) => ({ default: m.ReplaysView })));
 const CompetitiveView = lazy(() => import('./components/CompetitiveView.js').then((m) => ({ default: m.CompetitiveView })));
-import { Bell, Check, Crown, Eye, Lock, RefreshCw, Search, Swords, Users, X } from 'lucide-react';
+import { Bell, Check, Crown, Eye, Heart, Lock, RefreshCw, Search, Swords, Users, X } from 'lucide-react';
 
 type ActiveTab = 'home' | 'lobby' | 'vault' | 'replays' | 'competitive' | 'room' | 'arena';
 
@@ -770,6 +770,22 @@ export const App: React.FC = () => {
           </button>
         );
       })}
+
+      <div style={{ padding: '12px 10px 6px', marginTop: 'auto' }}>
+        <button
+          type="button"
+          className="bh-support-card bh-support-card-compact"
+          onClick={() => setShowSupport(true)}
+        >
+          <div className="bh-support-icon">
+            <Heart size={13} fill="#e11d48" />
+          </div>
+          <div className="bh-support-copy">
+            <strong>Apoie o projeto</strong>
+            <span>A partir de R$ 1/mês</span>
+          </div>
+        </button>
+      </div>
     </aside>
   );
 
@@ -1235,6 +1251,7 @@ export const App: React.FC = () => {
               }
             }}
             onOpenVault={() => setTab('vault')}
+            onOpenSupport={() => setShowSupport(true)}
           />
         )}
 
