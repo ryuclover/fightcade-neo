@@ -25,8 +25,9 @@ function esc(str) {
 }
 
 const ALLOWED_HOSTS = new Set([
-  'fightcade-neo.vercel.app',
+  'neoarcade-gg.vercel.app',
   'neoarcade.vercel.app',
+  'fightcade-neo.vercel.app',
   'localhost:5173',
   'localhost:3000',
 ]);
@@ -40,7 +41,7 @@ export default function handler(req, res) {
     ALLOWED_HOSTS.has(rawHostHeader) ||
     /^(fightcade|neoarcade)-[a-z0-9-]+\.vercel\.app$/.test(rawHostHeader)
       ? rawHostHeader
-      : 'fightcade-neo.vercel.app';
+      : 'neoarcade-gg.vercel.app';
   const proto = safeHost.startsWith('localhost') ? 'http' : 'https';
   const origin = `${proto}://${safeHost}`;
 

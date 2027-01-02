@@ -181,12 +181,12 @@ export const LegalModal: React.FC<LegalModalProps> = ({ initialTab = 'terms', on
               >
                 Canal para solicitações de remoção (DMCA / Direitos Autorais):{' '}
                 <a
-                  href="https://github.com/ryuclover/fightcade-neo/issues"
+                  href="https://github.com/ryuclover/neoarcade/issues"
                   target="_blank"
                   rel="noreferrer"
                   style={{ color: '#fb7185', fontWeight: 600 }}
                 >
-                  github.com/ryuclover/fightcade-neo/issues
+                  github.com/ryuclover/neoarcade/issues
                 </a>
               </div>
             </>

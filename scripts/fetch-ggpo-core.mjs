@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-const RELEASE_BASE = 'https://github.com/ryuclover/fightcade-neo/releases/download/fbneo-wasm-latest';
+const RELEASE_BASE = 'https://github.com/ryuclover/neoarcade/releases/download/fbneo-wasm-latest';
 const OUT_DIR = path.resolve('apps/web/public/cores');
 const FILES = ['fbneo_ggpo.js', 'fbneo_ggpo.wasm'];
 
