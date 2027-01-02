@@ -20,6 +20,7 @@ import {
   Search,
   Send,
   Swords,
+  Trophy,
   UserCheck,
   UserPlus,
   Users,
@@ -52,6 +53,7 @@ interface HomeViewProps {
   onSelectGameLobby: (gameId: string) => void;
   onQuickCreateRoom: (gameId: string) => void;
   onStartQuickMatch?: (gameId: string) => void;
+  onStartRanked?: (gameId: string) => void;
   onStartSolo?: (gameId: string) => void;
   onChallengePlayer: (target: GlobalOnlinePlayer, gameId: string, format: MatchFormat) => void;
   onSendFriendRequest: (target: GlobalOnlinePlayer) => void;
@@ -155,6 +157,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   onSelectGameLobby,
   onQuickCreateRoom,
   onStartQuickMatch,
+  onStartRanked,
   onStartSolo,
   onChallengePlayer,
   onSendFriendRequest,
@@ -277,6 +280,14 @@ export const HomeView: React.FC<HomeViewProps> = ({
                   {onStartQuickMatch && (
                     <button className="btn" onClick={() => onStartQuickMatch(heroGame.id)}>
                       <Swords size={14} /> Quick Match
+                    </button>
+                  )}
+                  {onStartRanked && (
+                    <button
+                      className="btn bh-btn-ranked"
+                      onClick={() => onStartRanked(heroGame.id)}
+                    >
+                      <Trophy size={14} /> Jogar Ranked
                     </button>
                   )}
                   {onStartSolo && (

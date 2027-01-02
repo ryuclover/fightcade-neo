@@ -1985,54 +1985,424 @@ html, body, #root {
   }
 }
 
-/* ==================== QUICK MATCH VERSUS RADAR ==================== */
-.qm-radar-card {
+/* ==================== HOME RANKED HERO BUTTON ==================== */
+.bh-btn-ranked {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.2), rgba(217, 119, 6, 0.14));
+  border: 1px solid rgba(251, 191, 36, 0.48);
+  color: #fde68a;
+  font-weight: 700;
+}
+
+.bh-btn-ranked:hover {
+  background: linear-gradient(135deg, rgba(245, 158, 11, 0.32), rgba(217, 119, 6, 0.22));
+  border-color: rgba(251, 191, 36, 0.78);
+  color: #fffbeb;
+}
+
+/* ==================== QUICK MATCH VERSUS STAGE ==================== */
+.qm-stage {
+  position: relative;
+  min-height: calc(100vh - 110px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #07090f;
+}
+
+.qm-backdrop-art {
+  position: absolute;
+  inset: -24px;
+  background-size: cover;
+  background-position: center;
+  filter: blur(26px) saturate(1.15);
+  opacity: 0.18;
+  transform: scale(1.06);
+  pointer-events: none;
+}
+
+.qm-backdrop-vignette {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(ellipse at 50% 25%, rgba(225, 29, 72, 0.16), transparent 62%),
+    radial-gradient(circle at 50% 50%, rgba(7, 9, 15, 0.45), #07090f 85%);
+  pointer-events: none;
+}
+
+.qm-stage.is-ranked .qm-backdrop-vignette {
+  background:
+    radial-gradient(ellipse at 50% 25%, rgba(245, 158, 11, 0.18), transparent 62%),
+    radial-gradient(circle at 50% 50%, rgba(7, 9, 15, 0.45), #07090f 85%);
+}
+
+.qm-topbar {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 28px;
   gap: 12px;
 }
 
-.qm-radar-ring {
-  position: relative;
-  width: 78px;
-  height: 78px;
+.qm-game-pill {
   display: flex;
   align-items: center;
-  justify-content: center;
-  margin-bottom: 4px;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(15, 19, 30, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(10px);
 }
 
-.qm-radar-core {
+.qm-game-pill strong {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.qm-game-pill span {
+  font-size: 11px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.06em;
+}
+
+.qm-center {
   position: relative;
   z-index: 2;
-  width: 62px;
-  height: 62px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+  padding: 12px 24px 36px;
+}
+
+.qm-mode-switch {
+  display: inline-flex;
+  padding: 4px;
+  border-radius: 12px;
+  background: rgba(15, 19, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  gap: 4px;
+}
+
+.qm-mode-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 18px;
+  border-radius: 9px;
+  border: none;
+  background: transparent;
+  color: #94a3b8;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+
+.qm-mode-btn.active {
+  background: #e11d48;
+  color: #fff;
+  box-shadow: 0 4px 16px rgba(225, 29, 72, 0.35);
+}
+
+.qm-mode-btn.ranked.active {
+  background: linear-gradient(135deg, #f59e0b, #d97706);
+  color: #090b10;
+  box-shadow: 0 4px 18px rgba(245, 158, 11, 0.38);
+}
+
+.qm-faceoff {
+  width: min(860px, 100%);
+  display: grid;
+  grid-template-columns: 1fr 190px 1fr;
+  align-items: center;
+  gap: 18px;
+}
+
+.qm-fighter-card {
+  position: relative;
+  padding: 24px 20px 22px;
+  border-radius: 18px;
+  background: rgba(15, 19, 30, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  backdrop-filter: blur(14px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  box-shadow: 0 22px 50px rgba(0, 0, 0, 0.45);
+  overflow: hidden;
+}
+
+.qm-fighter-card.p1::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, #e11d48, #fb7185);
+}
+
+.qm-fighter-card.p1.ranked::before {
+  background: linear-gradient(90deg, #f59e0b, #fde047);
+}
+
+.qm-fighter-card.p2 {
+  border-style: dashed;
+  border-color: rgba(255, 255, 255, 0.12);
+  background: rgba(13, 16, 25, 0.72);
+}
+
+.qm-card-slot-label {
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #64748b;
+}
+
+.qm-avatar-frame {
+  width: 86px;
+  height: 86px;
+  border-radius: 18px;
+  padding: 3px;
+  background: linear-gradient(135deg, rgba(244, 63, 94, 0.65), rgba(56, 189, 248, 0.35));
+  margin: 4px 0;
+}
+
+.qm-fighter-card.ranked .qm-avatar-frame {
+  background: linear-gradient(135deg, rgba(251, 191, 36, 0.8), rgba(217, 119, 6, 0.35));
+}
+
+.qm-avatar-frame img {
+  width: 100%;
+  height: 100%;
+  border-radius: 15px;
+  object-fit: cover;
+  display: block;
+}
+
+.qm-fighter-name {
+  font-size: 19px;
+  font-weight: 900;
+  color: #f8fafc;
+  letter-spacing: -0.02em;
+}
+
+.qm-fighter-name.muted {
+  color: #94a3b8;
+}
+
+.qm-rank-chip {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #e2e8f0;
+}
+
+.qm-rank-chip.muted {
+  color: #94a3b8;
+}
+
+.qm-ready-tag {
+  margin-top: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.32);
+  color: #86efac;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.qm-ready-tag.waiting {
+  background: rgba(148, 163, 184, 0.08);
+  border-color: rgba(148, 163, 184, 0.2);
+  color: #94a3b8;
+}
+
+.qm-vs-column {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.qm-vs-orb {
+  position: relative;
+  width: 68px;
+  height: 68px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #e11d48, #9f1239);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 0 36px rgba(225, 29, 72, 0.45);
+}
+
+.qm-vs-orb.ranked {
+  background: linear-gradient(135deg, #f59e0b, #b45309);
+  box-shadow: 0 0 36px rgba(245, 158, 11, 0.45);
+}
+
+.qm-vs-orb span {
+  font-size: 22px;
+  font-weight: 900;
+  font-style: italic;
+  color: #fff;
+  letter-spacing: -0.04em;
+}
+
+.qm-vs-ring {
+  position: absolute;
+  inset: -7px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.22);
+  border-top-color: #fff;
+  animation: qmSpin 2.4s linear infinite;
+}
+
+.qm-clock {
+  font-size: 28px;
+  font-weight: 900;
+  color: #f8fafc;
+  letter-spacing: 0.04em;
+  margin-top: 2px;
+}
+
+.qm-status-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #cbd5e1;
+}
+
+.qm-queue-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: #64748b;
+}
+
+.qm-radar-wrap {
+  position: relative;
+  width: 86px;
+  height: 86px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 4px 0;
+}
+
+.qm-mystery-avatar {
+  position: relative;
+  z-index: 2;
+  width: 72px;
+  height: 72px;
   border-radius: 16px;
   background: #141926;
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.qm-radar-pulse {
+.qm-radar-wave {
   position: absolute;
   inset: 0;
   border-radius: 20px;
   border: 2px solid rgba(244, 63, 94, 0.55);
-  animation: qmPulse 1.8s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  animation: qmPulse 2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
 }
 
-.qm-radar-pulse.ranked {
+.qm-radar-wave.delay {
+  animation-delay: 1s;
+}
+
+.qm-radar-wave.ranked {
   border-color: rgba(245, 158, 11, 0.6);
+}
+
+.qm-dock {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(15, 19, 30, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.qm-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 15px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  color: #e2e8f0;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.qm-dock-btn:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+
+.qm-dock-btn.cancel {
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(244, 63, 94, 0.32);
+  color: #fda4af;
+}
+
+.qm-dock-btn.cancel:hover {
+  background: rgba(225, 29, 72, 0.22);
+  border-color: rgba(244, 63, 94, 0.55);
+}
+
+@keyframes qmSpin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 @keyframes qmPulse {
   0% {
-    transform: scale(0.85);
+    transform: scale(0.84);
     opacity: 0.9;
   }
   100% {
-    transform: scale(1.42);
+    transform: scale(1.38);
     opacity: 0;
+  }
+}
+
+@media (max-width: 780px) {
+  .qm-faceoff {
+    grid-template-columns: 1fr;
+    gap: 14px;
   }
 }
 

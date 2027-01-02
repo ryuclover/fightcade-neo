@@ -1156,6 +1156,12 @@ export const App: React.FC = () => {
               setQuickMatchActive(true);
               setTab('quickmatch');
             }}
+            onStartRanked={(gameId) => {
+              setSelectedGameId(gameId);
+              setQuickMatchActive(false);
+              setRankedMatchActive(true);
+              setTab('quickmatch');
+            }}
             onStartSolo={(gameId) => {
               const g = getGameById(gameId) ?? selectedGame;
               const stored = findStoredRomForGame(g);
