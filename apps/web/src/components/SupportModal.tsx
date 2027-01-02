@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Coins, ExternalLink, Heart, Server, ShieldCheck, Sparkles, X } from 'lucide-react';
+import { Coins, ExternalLink, Heart, Server, ShieldCheck, Sparkles, Trophy, X } from 'lucide-react';
 
 const SUPPORT_TIERS = [
   {
@@ -9,6 +9,7 @@ const SUPPORT_TIERS = [
     description: 'Um apoio simbólico que ajuda a manter o projeto vivo e gratuito.',
     url: 'https://mpago.la/1DBbHbg',
     featured: false,
+    icon: 'coins' as const,
   },
   {
     id: 'tier-5',
@@ -17,6 +18,16 @@ const SUPPORT_TIERS = [
     description: 'Ajuda nos custos de hospedagem, banco e evolução contínua do netcode.',
     url: 'https://mpago.la/17J3W9T',
     featured: true,
+    icon: 'sparkles' as const,
+  },
+  {
+    id: 'tier-25',
+    title: 'Patrono do Fliperama',
+    price: 'R$ 25/mês',
+    description: 'Apoio máximo para acelerar novos recursos, servidores e preservação arcade.',
+    url: 'https://mpago.la/2wGQHmf',
+    featured: false,
+    icon: 'trophy' as const,
   },
 ];
 
@@ -40,7 +51,7 @@ export const SupportModal: React.FC<SupportModalProps> = ({ onClose }) => {
         role="dialog"
         aria-modal="true"
         aria-label="Apoiar o projeto NEOARCADE"
-        style={{ maxWidth: 520, gap: 16 }}
+        style={{ maxWidth: 520, maxHeight: '88vh', overflowY: 'auto', gap: 14 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="between">
@@ -97,7 +108,13 @@ export const SupportModal: React.FC<SupportModalProps> = ({ onClose }) => {
             >
               <div className="between">
                 <div className="row" style={{ gap: 8 }}>
-                  {tier.featured ? <Sparkles size={16} color="#fbbf24" /> : <Coins size={16} color="#38bdf8" />}
+                  {tier.icon === 'sparkles' ? (
+                    <Sparkles size={16} color="#fbbf24" />
+                  ) : tier.icon === 'trophy' ? (
+                    <Trophy size={16} color="#f59e0b" />
+                  ) : (
+                    <Coins size={16} color="#38bdf8" />
+                  )}
                   <strong style={{ fontSize: 14, color: '#f8fafc' }}>{tier.title}</strong>
                 </div>
                 <span
